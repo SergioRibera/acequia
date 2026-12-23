@@ -17,7 +17,7 @@ use acequia_core::control::{
 };
 use acequia_core::{DeviceName, OrgDomain};
 use acequia_ipc::{
-    Client, EnrollRequest, EnrollTarget, LoginStartRequest, LoginState, Reply, Request,
+    Client, EnrollRequest, EnrollTarget, ExitUse, LoginStartRequest, LoginState, Reply, Request,
 };
 use istmo_core::{Runtime, RuntimeConfig};
 use istmo_opener::{DesktopOpener, Opener as _, SchemePolicy};
@@ -81,7 +81,14 @@ pub fn sign_in(
     browser: LaunchFn,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
-    let registered = matches!(status(client)?.login, LoginState::LoggedIn(_));
+    let now = status(client)?;
+    if matches!(now.exit.using, ExitUse::Unavailable { blocked: true, .. }) {
+        eprintln!(
+            "internet is blocked while the exit node is gone, so the sign-in page may not \
+             open; `acequia exit off` stops using it, `acequia exit use` chooses it again"
+        );
+    }
+    let registered = matches!(now.login, LoginState::LoggedIn(_));
     let Reply::Enrollment(view) =
         client.request(&Request::Enrollment(Box::new(request.target.clone())))?
     else {

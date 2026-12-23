@@ -174,6 +174,10 @@ pub enum Enrollment {
 }
 
 /// The status block at the top of Red.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the service reports, each with a screen of its own"
+)]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Status {
     pub enrollment: Enrollment,
@@ -183,6 +187,9 @@ pub struct Status {
     pub ipv6: String,
     pub initials: String,
     pub exit_node: Option<ExitChoice>,
+    /// The exit node is gone and this device keeps internet traffic from
+    /// leaving without it (the kill switch).
+    pub internet_blocked: bool,
     /// Names the DNS filter blocked in the last 24 hours, when known.
     pub dns_blocked_day: Option<u32>,
     pub dns_active: bool,

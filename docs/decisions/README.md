@@ -238,6 +238,7 @@ In each table, oldest first.
 | 2026-12-21 | [A locked connection keeps the desktop app running: istmo autostart's keep-alive supervises it, a supervised launch takes over from a running instance](client-service.md#12-21-a-locked-connection-keeps-the-desktop) |
 | 2026-12-21 | [A diagnostics report a person can send (G-3 of docs/production-readiness.md)](client-service.md#12-21-a-diagnostics-report-a-person-can) |
 | 2026-12-22 | [Phones keep an open link's coordinators, the app's own log in the diagnostics report, installer preview notices, owner-only key files on Windows](client-service.md#12-22-phones-keep-an-open-links-coordinators) |
+| 2026-12-23 | [Signing in again never lifts the kill switch by itself](client-service.md#12-23-signing-in-again-with-a-blocked-exit-node) |
 
 ### Android and iOS
 

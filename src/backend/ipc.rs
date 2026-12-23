@@ -425,6 +425,10 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
                 },
             }
         }),
+        internet_blocked: matches!(
+            status.exit.using,
+            acequia_ipc::ExitUse::Unavailable { blocked: true, .. }
+        ),
         dns_blocked_day: extras.blocked_day,
         dns_active: status.preferences.accept_dns,
         admin,
@@ -951,6 +955,7 @@ impl Backend for IpcBackend {
                     ipv6: String::new(),
                     initials: String::new(),
                     exit_node: None,
+                    internet_blocked: false,
                     dns_blocked_day: None,
                     dns_active: false,
                     admin: None,

@@ -48,3 +48,6 @@ reauth-more-exempt = { $count ->
     [one] One more group never expires and is not in this list.
    *[other] { $count } more groups never expire and are not in this list.
 }
+reauth-internet-blocked = Internet is blocked
+reauth-internet-blocked-body = Your exit node doesn't serve this device now, and nothing leaves without it. To open the sign-in page, stop using it; you can choose it again afterwards.
+reauth-stop-using-exit-node = Stop using it

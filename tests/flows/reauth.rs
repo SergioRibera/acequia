@@ -70,6 +70,27 @@ fn an_expired_device_without_a_provider_waits_for_an_admin() {
     assert!(!h.has("Iniciar sesión"), "nothing the person can do here");
 }
 
+/// The provider's page needs internet: the person chooses to go without
+/// the exit node that keeps it blocked.
+#[test]
+fn a_blocked_exit_node_is_let_go_to_sign_in() {
+    let mut h = Harness::with(
+        start(Scenario::Member, Tab::Settings, Route::SignInAgain),
+        |b| {
+            asks(b, -2, true, true);
+            b.with_world(|w| {
+                w.exit_node(0);
+                w.internet_blocked();
+            });
+        },
+    );
+    assert!(h.has("Internet está bloqueado"), "{:?}", h.texts());
+    h.shot("reauth-internet-blocked");
+    h.click("Dejar de usarlo");
+    assert!(!h.has("Internet está bloqueado"), "{:?}", h.texts());
+    assert!(h.has("Continuar con Google"));
+}
+
 #[test]
 fn a_saved_network_asking_for_its_person_is_switched_to() {
     let mut h = Harness::with(

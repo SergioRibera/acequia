@@ -48,3 +48,6 @@ reauth-more-exempt = { $count ->
     [one] Hay un grupo más que nunca vence y no aparece en esta lista.
    *[other] Hay { $count } grupos más que nunca vencen y no aparecen en esta lista.
 }
+reauth-internet-blocked = Internet está bloqueado
+reauth-internet-blocked-body = Tu exit node no atiende a este dispositivo ahora, y sin él no sale nada. Para abrir la página de acceso, dejá de usarlo; después podés volver a elegirlo.
+reauth-stop-using-exit-node = Dejar de usarlo

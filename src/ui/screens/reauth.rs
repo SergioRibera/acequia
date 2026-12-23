@@ -78,6 +78,11 @@ impl Component for SignInAgainScreen {
             .as_ref()
             .map(|status| status.reauthentication)
             .unwrap_or_default();
+        let blocked = store
+            .status
+            .read()
+            .as_ref()
+            .is_some_and(|status| status.internet_blocked);
         let now = backend.analytics_now();
         let body = loaded(
             &providers.state.read(),
@@ -95,6 +100,9 @@ impl Component for SignInAgainScreen {
                     }
                     .into_element(),
                 ];
+                if blocked && !list.is_empty() {
+                    out.push(without_exit_node(store, backend.clone()));
+                }
                 for provider in list {
                     let backend = backend.clone();
                     let name = provider.clone();
@@ -144,6 +152,31 @@ impl Component for SignInAgainScreen {
             None,
         )
     }
+}
+
+/// The provider's page needs internet, which this device blocks while its
+/// exit node is gone, and an exit node serves nobody whose access expired.
+/// Its person decides to go without it.
+fn without_exit_node(store: Store, backend: BackendHandle) -> Element {
+    Banner::new(
+        Tone::Warning,
+        t!("reauth-internet-blocked"),
+        t!("reauth-internet-blocked-body"),
+    )
+    .action(t!("reauth-stop-using-exit-node"), move || {
+        let backend = backend.clone();
+        detach(async move {
+            if let Err(e) = backend.set_exit_node(None).await {
+                store.snack(Snack::error("reauth", e.to_string()));
+                return;
+            }
+            let mut shown = store.status;
+            if let Ok(now) = backend.status().await {
+                shown.set_if_modified(Some(now));
+            }
+        });
+    })
+    .into_element()
 }
 
 /// The owners' setting: how often, how long before people are told, who

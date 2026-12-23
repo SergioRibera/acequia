@@ -1236,6 +1236,7 @@ impl World {
             ipv6: "fd7a:3c1e::4f12".into(),
             initials: if guest { String::new() } else { "SR".into() },
             exit_node: None,
+            internet_blocked: false,
             dns_blocked_day: Some(128),
             dns_active: true,
             admin: roles,
@@ -1873,6 +1874,7 @@ impl Backend for MockBackend {
 
     fn set_exit_node(&self, exit: Option<DeviceId>) -> Pending<()> {
         self.change(move |w| {
+            w.status.internet_blocked = false;
             w.status.exit_node =
                 exit.and_then(|id| w.exit_choices.iter().find(|c| c.id == id).cloned());
             Ok(())
@@ -3791,6 +3793,10 @@ impl MockWorld<'_> {
     }
     pub fn clear_peers(&mut self) {
         self.0.peers.truncate(1);
+    }
+    /// The exit node in use is gone and nothing leaves without it.
+    pub const fn internet_blocked(&mut self) {
+        self.0.status.internet_blocked = true;
     }
     pub fn exit_node(&mut self, index: usize) {
         self.0.status.exit_node = self.0.exit_choices.get(index).cloned();
