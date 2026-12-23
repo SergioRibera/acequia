@@ -191,6 +191,12 @@ checks its own grant before forwarding.
   500 ms and after 3 s falls back to the relay or ends the session, which
   the next packet dials again
   ([measured](decisions/data-plane.md#12-23-the-relay-joins-a-dial-after-250-ms)).
+- Full links: while a session sends more than 1 Mbit/s, zudp measures how
+  long its datagrams take. When the link has a queue the session sends
+  slightly slower than the link takes, and packets wait on the device
+  instead, one queue per connection, served in turns: a call or a shell does
+  not wait behind an upload
+  ([measured](decisions/data-plane.md#12-23-a-full-link-queues-on-the-device)).
 - The relay is a zudp relay node on its own port of each replica: IK only,
   admitting the keys of devices with a control session there, and relaying
   between two devices only when one's session watches the other (netmap

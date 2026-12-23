@@ -84,7 +84,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::{Attach, DataPlane, PacketIo, PacketIoError, RelayTarget};
-use crate::packet::PeerBatch;
+use crate::packet::{PeerBatch, flow_of};
 
 /// Packets held per peer while its session is being set up.
 const PENDING_PER_PEER: usize = 32;
@@ -1655,6 +1655,7 @@ async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<E
         .handshake_timeout(settings.handshake_timeout)
         .keepalive_interval(settings.keepalive)
         .dead_path_after(DEAD_PATH_AFTER)
+        .fair_queue(flow_of)
         .max_peers(settings.max_sessions);
     if let Some(hook) = &socket_hook {
         builder = hook.install(builder);

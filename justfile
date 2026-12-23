@@ -107,7 +107,7 @@ test-netns:
 # a number.
 latency-lab:
     cargo test -p acequia-service --test latency_lab --no-run
-    ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS=10 sh -c 'for part in the_direct_path_works only_the_relay_works_at_first a_lossy_path_is_kept; do unshare -rn cargo test --offline -p acequia-service --test latency_lab $part -- --ignored --nocapture & done; wait'
+    ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS=10 sh -c 'for part in the_direct_path_works only_the_relay_works_at_first a_lossy_path_is_kept a_full_link; do unshare -rn cargo test --offline -p acequia-service --test latency_lab $part -- --ignored --nocapture & done; wait'
 
 # Third-party notices (scripts/third-party-notices.sh): every package and
 # the APK ship them; this writes a copy to look at. `deny` checks the

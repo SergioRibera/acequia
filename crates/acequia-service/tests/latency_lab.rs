@@ -28,6 +28,8 @@ use self::mesh::{COORDINATOR, Control, Node, PATIENCE, UDP_PORT, in_ns, permit, 
 const DELAY: &str = "10ms";
 /// Longest wait for a first packet's answer.
 const FIRST: Duration = Duration::from_secs(20);
+/// Port of the uploads over a full link.
+const UPLOADS: &str = "5301";
 /// A pause longer than every timeout of a session.
 const REST: Duration = Duration::from_secs(60);
 
@@ -256,6 +258,88 @@ async fn only_the_relay_works_at_first() {
     report("outage, session moved from the relay", &died);
     eprintln!("LAB packets of an idle device in 30 s: {idle}");
 
+    lab.alpha.kill();
+    lab.beta.kill();
+    lab.control.stop().await;
+}
+
+/// Uploads through links that they fill, and what else waits meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, needs CAP_NET_ADMIN: run with `just latency-lab`"]
+async fn a_full_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(dir.path()).await;
+    lab.restart().await;
+    let stop = Arc::new(AtomicBool::new(false));
+    let servers = serve(lab.beta.pid, Arc::clone(&stop));
+    lab.first().await.expect("a direct answer");
+    let iperf = |pid: u32, args: &[&str]| {
+        std::process::Command::new("nsenter")
+            .args(["-t", &pid.to_string(), "-n", "--", "iperf3"])
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut server = iperf(lab.beta.pid, &["-s", "-p", UPLOADS]);
+    let to = lab.echo.ip().to_string();
+
+    // With a tenth of a second of queue, and alpha's own 10 ms of delay gone.
+    for rate in ["20mbit", "200mbit"] {
+        let slow = [
+            "tc", "qdisc", "replace", "dev", "v1n", "root", "tbf", "rate", rate, "burst", "64k",
+            "latency", "100ms",
+        ];
+        in_ns(lab.alpha.pid, &slow);
+        for streams in ["1", "8"] {
+            let upload = iperf(
+                lab.alpha.pid,
+                &[
+                    "-c",
+                    &to,
+                    "-p",
+                    UPLOADS,
+                    "--connect-timeout",
+                    "5000",
+                    "-t",
+                    "10",
+                    "-O",
+                    "2",
+                    "-P",
+                    streams,
+                    "-f",
+                    "m",
+                ],
+            );
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let mut waits = Vec::new();
+            let measured = Instant::now();
+            while measured.elapsed() < Duration::from_secs(7) {
+                waits.push(lab.alpha.echo(lab.echo, Duration::from_secs(1)).await);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let out = tokio::task::spawn_blocking(move || upload.wait_with_output().unwrap())
+                .await
+                .unwrap();
+            let out = String::from_utf8(out.stdout).unwrap();
+            let received = out.lines().rfind(|line| line.contains("receiver")).unwrap();
+            let lost = waits.iter().filter(|wait| wait.is_none()).count();
+            let mut waits: Vec<_> = waits.into_iter().flatten().collect();
+            waits.sort();
+            eprintln!(
+                "LAB {streams} uploads over {rate}: round trip median {:.1?}, 95% {:.1?}, lost {lost}; {received}",
+                waits[waits.len() / 2],
+                waits[waits.len() * 95 / 100],
+            );
+        }
+    }
+
+    server.kill().unwrap();
+    server.wait().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    for server in servers {
+        server.join().unwrap();
+    }
     lab.alpha.kill();
     lab.beta.kill();
     lab.control.stop().await;
