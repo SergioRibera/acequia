@@ -42,11 +42,6 @@ self-hosted.
 
 <p align="center"><sub>The app with sample data. It is the same on the desktop and on Android, in English and Spanish.</sub></p>
 
-> [!IMPORTANT]
-> **acequia is new and has no release yet.** The download commands below start
-> working with the first one; until then, [build it from source](#build-from-source).
-> It has not had an external security audit.
-
 ## What it does
 
 - **Direct connections.** Devices find a way to each other through home
@@ -66,18 +61,10 @@ self-hosted.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    C["<b>Coordinator</b><br/>your server"]
-    A["Laptop"]
-    B["Phone"]
-    D["Server"]
-    A <==>|"encrypted, direct"| B
-    A <==>|"encrypted, direct"| D
-    C -.->|"who is who, and the rules"| A
-    C -.-> B
-    C -.-> D
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <img src="docs/images/how-it-works.svg" alt="The coordinator, on your server, tells every device who is who and which rules apply. The devices send their traffic directly to each other, encrypted.">
+</picture>
 
 There are three programs:
 
@@ -173,6 +160,8 @@ nix develop -c env ACEQUIA_BACKEND=mock just run
 | **Run the server** | [Install](docs/ops/install.md) · [Containers](docs/ops/containers.md) · [Configuration](docs/ops/configuration.md) · [TLS proxy](docs/ops/tls-proxy.md) · [Postgres](docs/ops/postgres.md) · [Backup](docs/ops/backup.md) · [Upgrade](docs/ops/upgrade.md) · [Day to day](docs/ops/operations.md) · [Metrics](docs/ops/metrics.md) · [Key rotation](docs/ops/key-rotation.md) · [Test on real networks](docs/ops/field-test.md) |
 | **Check its security** | [Security policy](SECURITY.md) · [Threat model](docs/threat-model.md) · [Verify a download](docs/ops/verify-release.md) · [Privacy](PRIVACY.md) |
 | **Change the code** | [Contributing](CONTRIBUTING.md) · [Development](docs/development.md) · [Design](docs/design.md) · [Decisions](docs/decisions/README.md) · [Compatibility](docs/compatibility.md) · [Releases](docs/release-policy.md) · [Release signing](docs/ops/release-signing.md) |
+
+acequia has not had an external security audit.
 
 Questions and problems: [SUPPORT.md](SUPPORT.md). Changes in each version:
 [CHANGELOG.md](CHANGELOG.md). [Code of conduct](CODE_OF_CONDUCT.md).
