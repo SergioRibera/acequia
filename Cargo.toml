@@ -457,5 +457,6 @@ istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "
 # peers keep sending drops their frames instead of spinning (stopping a server in process).
 # Relayed peers are probed at the addresses they reported, and IK replies complete a dial
 # whichever address of the peer they come from.  Relays of different replicas hand each
-# other the frames of their clients.
-zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "0a873ca712eb48e22152d3e86016ec0497912ff1" }
+# other the frames of their clients.  A path that carries traffic and stops answering is
+# noticed in seconds.
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "1ff45ebc1376a856cec3c1c8ef8f3f3b6cc20747" }

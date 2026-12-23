@@ -94,6 +94,7 @@ just clippy-mobile  # clippy for Android/iOS (in `nix develop .#android`)
 just deny           # licences, advisories, bans, sources
 just golden-update  # append golden fixtures of new variants (never rewrites one)
 just fuzz <target>  # one fuzz target for 60 s
+just latency-lab    # how long traffic waits for a session or a dead path, over a delayed network
 cargo build --no-default-features --features cli  # command line only, no graphics stack
 ```
 

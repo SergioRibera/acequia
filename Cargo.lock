@@ -9458,7 +9458,7 @@ dependencies = [
 [[package]]
 name = "zudp"
 version = "0.5.0"
-source = "git+https://github.com/OxidShell/zudp?rev=0a873ca712eb48e22152d3e86016ec0497912ff1#0a873ca712eb48e22152d3e86016ec0497912ff1"
+source = "git+https://github.com/OxidShell/zudp?rev=1ff45ebc1376a856cec3c1c8ef8f3f3b6cc20747#1ff45ebc1376a856cec3c1c8ef8f3f3b6cc20747"
 dependencies = [
  "bytes",
  "dashmap",

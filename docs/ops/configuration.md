@@ -215,7 +215,7 @@ the app.
 | `dataplane.port` | `0` (any free port) | `ACEQUIA_SERVICE_DATAPLANE__PORT` | UDP port of the encrypted data plane. Fix it to open it in a firewall. |
 | `dataplane.compact_buffers` | `false` | `ACEQUIA_SERVICE_DATAPLANE__COMPACT_BUFFERS` | Small receive buffers (about 0.1 MiB, no UDP GRO) for small hosts. |
 | `dataplane.decrypt_threads` | one per core, up to 4 | `ACEQUIA_SERVICE_DATAPLANE__DECRYPT_THREADS` | 1 to 64. |
-| `dataplane.keepalive_secs` | `10` | `ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS` | Keepalive of idle sessions (1 to 600); a peer silent for three is dropped. |
+| `dataplane.keepalive_secs` | `10` | `ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS` | Keepalive of idle sessions (1 to 600); a peer silent for three is dropped. A path that carries traffic counts as dead after 3 s without an answer, whatever this says. |
 | `exit.enabled` | `false` | `ACEQUIA_SERVICE_EXIT__ENABLED` | Serve as an exit node: IP forwarding and source NAT for the coordinator's exit users. Refused on Windows. |
 | `exit.allowed_private` | none | `ACEQUIA_SERVICE_EXIT__ALLOWED_PRIVATE` | Non-public prefixes exit users may reach through this node (its LAN). |
 | `exit.max_flows_per_user` | `4096` | `ACEQUIA_SERVICE_EXIT__MAX_FLOWS_PER_USER` | Connections per exit user, 1 to 1 000 000. |

@@ -181,12 +181,16 @@ checks its own grant before forwarding.
   coordinator key for the relay. Received packets are attributed to the key
   that authenticated their session, never to their source address.
 - Paths: the first packet to a peer dials the endpoints the coordinator
-  reported for it, the next one 250 ms after the last if none answered
-  ([why staggered](decisions/data-plane.md#12-15-one-data-plane-key-one-device));
-  when none answers, the session goes through the
-  relay of the replica holding the node's control session, and both ends
-  approve hole punching so zudp moves it to a direct path when the NATs
-  allow. Sessions follow address changes after a path check.
+  reported for it, all at once; when none answered within 250 ms the relay
+  of the replica holding the node's control session is dialed too, and the
+  first answer carries the packets. On a relayed session both ends approve
+  hole punching and probe the reported endpoints, so zudp moves it to a
+  direct path when the NATs allow. Sessions follow address changes after a
+  path check.
+- Dead paths: when traffic goes out and nothing comes back, zudp asks every
+  500 ms and after 3 s falls back to the relay or ends the session, which
+  the next packet dials again
+  ([measured](decisions/data-plane.md#12-23-the-relay-joins-a-dial-after-250-ms)).
 - The relay is a zudp relay node on its own port of each replica: IK only,
   admitting the keys of devices with a control session there, and relaying
   between two devices only when one's session watches the other (netmap

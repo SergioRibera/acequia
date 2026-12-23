@@ -100,6 +100,10 @@ const MAX_DIALED: usize = 16;
 /// Longer than a handshake takes on most direct paths, so those rarely start
 /// relayed; short enough not to be noticed where only the relay works.
 const RELAY_AFTER: Duration = Duration::from_millis(250);
+/// Silence after which a path that carries traffic counts as dead: longer than
+/// a roaming phone or a busy radio stays quiet, far shorter than the three
+/// keepalives an idle session is given.
+const DEAD_PATH_AFTER: Duration = Duration::from_secs(3);
 /// First wait before probing a relayed peer's endpoints again.
 const PROBE_MIN: Duration = Duration::from_secs(30);
 /// Longest wait between probes of a peer that stays relayed.
@@ -1650,6 +1654,7 @@ async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<E
         .key_policy(KeyPolicy::AllowList)
         .handshake_timeout(settings.handshake_timeout)
         .keepalive_interval(settings.keepalive)
+        .dead_path_after(DEAD_PATH_AFTER)
         .max_peers(settings.max_sessions);
     if let Some(hook) = &socket_hook {
         builder = hook.install(builder);

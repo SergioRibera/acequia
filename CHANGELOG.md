@@ -20,6 +20,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Private mesh network.** Devices connect to each other directly,
   end-to-end encrypted over zudp, and through the coordinator's relay when
   they cannot. Each device sees only what the organization's rules allow.
+  When a path dies, traffic moves to another in about four seconds.
 - **Coordinator** on SQLite, or on Postgres with several replicas that
   devices fail over between and relay across. Online backup with verification and restore,
   rotation of the coordinator and integrations keys, OpenMetrics metrics.
