@@ -99,7 +99,7 @@ use crate::state::{
 };
 use crate::update::HostInstaller;
 use acequia_tunnel::account::PendingJoin;
-use acequia_tunnel::blocklists::{BlocklistLimits, Blocklists};
+use acequia_tunnel::blocklists::{Blocking, BlocklistLimits, Blocklists};
 use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
@@ -299,6 +299,7 @@ impl Daemon {
             data_plane,
             shared: Arc::clone(&shared),
             mesh: Mesh::new(resolver),
+            blocking: blocklists.blocking(),
             blocklists,
             identity,
             prefs,
@@ -643,6 +644,8 @@ enum Wake {
     PendingChecks,
     /// The data plane's own endpoints changed.
     Endpoints,
+    /// The network's DNS rules or lists changed.
+    DnsRules,
 }
 
 /// The daemon task's state.
@@ -668,6 +671,9 @@ struct Node<D: DataPlane> {
     /// plane's allowlist.
     mesh: Mesh,
     blocklists: Blocklists,
+    /// Whether the network blocks names here, which sends every name to
+    /// the stub.
+    blocking: Blocking,
     identity: Option<Identity>,
     prefs: Prefs,
     /// The operator of `prefs`, resolved.
@@ -756,6 +762,7 @@ impl<D: DataPlane> Node<D> {
                 },
                 Some(_) = self.leaves.join_next(), if !self.leaves.is_empty() => continue,
                 () = self.endpoints_changed.notified() => Wake::Endpoints,
+                Some(()) = self.blocking.changed() => Wake::DnsRules,
                 () = until(deadline) => Wake::SwitchDeadline,
                 _ = pending_checks.tick() => Wake::PendingChecks,
                 command = commands.recv() => Wake::Command(command),
@@ -794,6 +801,7 @@ impl<D: DataPlane> Node<D> {
                 Wake::SwitchDeadline => self.switch_overdue(),
                 Wake::PendingChecks => self.check_pending(),
                 Wake::Endpoints => self.report_endpoints().await,
+                Wake::DnsRules => self.route_system_dns().await,
                 Wake::Command(Some(Command::Admin(call, reply))) => self.admin(call, reply),
                 Wake::Command(Some(Command::Login(command, reply))) => {
                     self.login_command(*command, reply);
@@ -823,15 +831,17 @@ impl<D: DataPlane> Node<D> {
                 | Wake::Name(None)
                 | Wake::Answer(None) => {}
                 Wake::Answer(Some(answer)) => self.on_answer(answer).await,
-                Wake::Save => {
-                    self.settle_standing();
-                    self.save();
-                    self.touch().await;
-                }
+                Wake::Save => self.periodic_save().await,
                 Wake::Sweep => self.sweep().await,
             }
             self.shared.set_unsettled(self.unsettled());
         }
+    }
+
+    async fn periodic_save(&mut self) {
+        self.settle_standing();
+        self.save();
+        self.touch().await;
     }
 
     /// Whether a restart now would undo something under way: a
@@ -2015,11 +2025,17 @@ impl<D: DataPlane> Node<D> {
     fn system_dns_wanted(&self) -> SystemDnsWanted {
         // Through an exit node every name goes to the stub, which sends it
         // on through the tunnel: nothing leaks to the local network's
-        // resolvers.
+        // resolvers. The same while the network blocks names here: those
+        // the system asks elsewhere are never filtered.
         let full_tunnel = self.tunnel.as_deref().is_some_and(Tunnel::full_tunnel);
         SystemDnsWanted {
             configure: self.settings.dns.system && self.net.accept_dns,
-            default_route: self.settings.dns.default_route || full_tunnel,
+            default_route: full_tunnel
+                || self
+                    .settings
+                    .dns
+                    .default_route
+                    .unwrap_or_else(|| self.blocking.now()),
             backend: self.settings.dns.backend,
         }
     }
@@ -2139,6 +2155,20 @@ impl<D: DataPlane> Node<D> {
                     core.last_error = Some(reason);
                 });
             }
+        }
+    }
+
+    /// Points the system resolver at the stub for the names it should get
+    /// now.
+    async fn route_system_dns(&mut self) {
+        let wanted = self.system_dns_wanted();
+        let Some(domains) = self.domains() else {
+            return;
+        };
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.route_dns(&domains, wanted).await;
+            let system = tunnel.system_dns();
+            self.shared.update(|core| core.dns.system = system);
         }
     }
 

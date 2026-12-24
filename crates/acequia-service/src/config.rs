@@ -31,8 +31,10 @@
 //! [dns]
 //! # Configure the system resolver (also needs the `accept_dns` preference).
 //! system = true
-//! # Send every lookup to the stub so blocklists apply to all names.
-//! default_route = false
+//! # Send every lookup to the stub: always (true) or never (false, and then
+//! # the network's DNS rules only see mesh names). Unset: while the network
+//! # blocks names on this device.
+//! default_route = true
 //! # Who configures the system resolver: "auto" (detected), or one of
 //! # "systemd-resolved", "network-manager", "openresolv",
 //! # "debian-resolvconf", "resolv-conf" (Linux), "macos", "nrpt" (Windows).
@@ -321,7 +323,8 @@ impl From<QdiscChoice> for QueueDiscipline {
 pub struct DnsConfig {
     /// Configure the system resolver. Default on.
     pub system: Option<bool>,
-    /// Send every name to the stub. Default off.
+    /// Send every name to the stub. Default: while the network blocks
+    /// names on this device.
     pub default_route: Option<bool>,
     /// System resolver backend. Default: detected.
     pub backend: Option<DnsBackendChoice>,
@@ -469,8 +472,9 @@ pub struct TunnelSettings {
 pub struct DnsSettings {
     /// Configure the system resolver.
     pub system: bool,
-    /// Send every name to the stub.
-    pub default_route: bool,
+    /// Send every name to the stub; `None` while the network blocks names
+    /// on this device.
+    pub default_route: Option<bool>,
     /// System resolver backend.
     pub backend: DnsBackendChoice,
     /// Addresses blocklists may be downloaded from.
@@ -650,7 +654,7 @@ impl Config {
             },
             dns: DnsSettings {
                 system: self.dns.system.unwrap_or(true),
-                default_route: self.dns.default_route.unwrap_or(false),
+                default_route: self.dns.default_route,
                 backend: self.dns.backend.unwrap_or_default(),
                 blocklist_destinations: if self.dns.blocklists_from_private == Some(true) {
                     Destinations::Any
@@ -939,7 +943,7 @@ mod tests {
         assert!(settings.tunnel.offload);
         assert_eq!(settings.tunnel.qdisc, QdiscChoice::Noqueue);
         assert!(settings.dns.system);
-        assert!(!settings.dns.default_route);
+        assert_eq!(settings.dns.default_route, None);
         assert_eq!(settings.dns.backend, DnsBackendChoice::Auto);
         assert_eq!(settings.dns.blocklist_destinations, Destinations::Public);
         assert_eq!(settings.ipc_directory, None);
@@ -987,7 +991,7 @@ mod tests {
         assert_eq!(settings.tunnel.mtu, 1400);
         assert_eq!(settings.tunnel.queues.get(), 2);
         assert_eq!(settings.tunnel.qdisc, QdiscChoice::System);
-        assert!(settings.dns.default_route);
+        assert_eq!(settings.dns.default_route, Some(true));
         assert!(settings.dns.system);
         assert_eq!(settings.dns.backend, DnsBackendChoice::ResolvConf);
         assert_eq!(settings.dns.blocklist_destinations, Destinations::Any);

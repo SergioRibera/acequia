@@ -99,6 +99,12 @@ impl Blocklists {
         }
     }
 
+    /// Follows whether anything is blocked on this device.
+    #[must_use]
+    pub fn blocking(&self) -> Blocking {
+        Blocking(self.pins.subscribe())
+    }
+
     /// Forgets the lists: the device left its network.
     pub fn clear(&self) {
         self.copies.send_replace(None);
@@ -121,6 +127,28 @@ impl Blocklists {
             }
             changed && current.rules.is_none()
         });
+    }
+}
+
+/// Whether the network blocks names on this device: a filter only works on
+/// the names the system asks the stub for.
+#[derive(Debug, Clone)]
+pub struct Blocking(watch::Receiver<Pinned>);
+
+impl Blocking {
+    /// Whether some rule or list blocks, at any hour: which names go to the
+    /// stub does not change with the hours of a rule.
+    #[must_use]
+    pub fn now(&self) -> bool {
+        self.0.borrow().blocks()
+    }
+
+    /// Waits until the rules or lists change; `None` once the loader is
+    /// gone.
+    ///
+    /// Cancel safe: a change missed by a dropped call is seen by the next.
+    pub async fn changed(&mut self) -> Option<()> {
+        self.0.changed().await.ok()
     }
 }
 
@@ -165,6 +193,19 @@ impl Pinned {
         self.rules.as_ref().map_or_else(
             || self.lists.clone(),
             |by| by.rules.lists.iter().cloned().collect(),
+        )
+    }
+
+    /// Whether anything here blocks a name, whatever the time.
+    fn blocks(&self) -> bool {
+        self.rules.as_ref().map_or_else(
+            || !self.lists.is_empty() || self.block_doh,
+            |by| {
+                by.rules.rules.iter().any(|rule| {
+                    !rule.allows
+                        && (!rule.lists.is_empty() || !rule.names.is_empty() || rule.block_doh)
+                })
+            },
         )
     }
 
@@ -533,8 +574,67 @@ fn statuses(
 #[cfg(test)]
 mod tests {
     use acequia_core::BlocklistFormat;
+    use acequia_core::control::{DnsLevel, DnsRule};
 
     use super::*;
+
+    fn rule(allows: bool, names: &[&str]) -> DnsRule {
+        DnsRule {
+            label: "Rule".to_owned(),
+            allows,
+            level: DnsLevel::Everyone,
+            lists: Vec::new(),
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+            block_doh: false,
+            schedule: None,
+            until: None,
+        }
+    }
+
+    fn governed(rules: Vec<DnsRule>) -> Pinned {
+        Pinned {
+            rules: Some(Governed {
+                rules: Arc::new(DnsRules {
+                    now: 0,
+                    lists: Vec::new(),
+                    rules,
+                }),
+                clock_ahead: 0,
+            }),
+            ..Pinned::default()
+        }
+    }
+
+    #[test]
+    fn only_what_blocks_asks_for_every_name() {
+        assert!(!Pinned::default().blocks());
+        assert!(!governed(Vec::new()).blocks());
+        assert!(!governed(vec![rule(true, &["example.com"])]).blocks());
+        assert!(!governed(vec![rule(false, &[])]).blocks());
+        assert!(governed(vec![rule(true, &[]), rule(false, &["example.com"])]).blocks());
+        let doh = DnsRule {
+            block_doh: true,
+            ..rule(false, &[])
+        };
+        assert!(governed(vec![doh]).blocks());
+
+        let lists = BTreeSet::from([BlocklistRef {
+            url: "https://lists.example/ads".to_owned(),
+            blake3: [1; 32],
+            format: BlocklistFormat::Hosts,
+        }]);
+        let pinned = Pinned {
+            lists: lists.clone(),
+            ..Pinned::default()
+        };
+        assert!(pinned.blocks());
+        // The rules replace the netmap's lists.
+        let replaced = Pinned {
+            lists,
+            ..governed(Vec::new())
+        };
+        assert!(!replaced.blocks());
+    }
 
     #[test]
     fn statuses_name_lists_by_origin_only() {

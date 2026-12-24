@@ -168,10 +168,7 @@ impl<D: DataPlane> Node<D> {
             let names = u32::try_from(names).unwrap_or(u32::MAX);
             self.shared.update(|core| core.dns.names = names);
         }
-        let wanted = self.system_dns_wanted();
-        if let Some(tunnel) = &mut self.tunnel {
-            tunnel.route_dns(&domains, wanted).await;
-        }
+        self.route_system_dns().await;
     }
 
     /// Records the account the active network's netmap names for the

@@ -207,7 +207,7 @@ the app.
 | `tunnel.offload` | `true` | `ACEQUIA_SERVICE_TUNNEL__OFFLOAD` | Checksum and segmentation offloads (Linux). |
 | `tunnel.qdisc` | `noqueue` | `ACEQUIA_SERVICE_TUNNEL__QDISC` | Root qdisc on Linux: `noqueue`, or `system` to keep `net.core.default_qdisc`. |
 | `dns.system` | `true` | `ACEQUIA_SERVICE_DNS__SYSTEM` | Point the system resolver at the stub for mesh names (also needs the `accept-dns` preference). |
-| `dns.default_route` | `false` | `ACEQUIA_SERVICE_DNS__DEFAULT_ROUTE` | Send every lookup to the stub, so blocklists apply to all names. |
+| `dns.default_route` | unset | `ACEQUIA_SERVICE_DNS__DEFAULT_ROUTE` | Send every lookup to the stub: always (`true`) or never (`false`: the network's DNS rules then only see mesh names). Unset, while the network blocks names on this device. |
 | `dns.backend` | `auto` | `ACEQUIA_SERVICE_DNS__BACKEND` | `auto`, `systemd-resolved`, `network-manager`, `openresolv`, `debian-resolvconf`, `resolv-conf`, `macos` or `nrpt`. |
 | `dns.blocklists_from_private` | `false` | `ACEQUIA_SERVICE_DNS__BLOCKLISTS_FROM_PRIVATE` | Download pinned blocklists from non-public addresses too. |
 | `ipc.directory` | istmo's (`/run/istmo` on Linux) | `ACEQUIA_SERVICE_IPC__DIRECTORY` | Directory of the IPC socket (Unix). The command line then needs `--socket-dir`. |

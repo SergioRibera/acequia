@@ -80,6 +80,22 @@ pkgs.testers.runNixOSTest {
     with subtest("the app is installed and opens invite links"):
         desktop.succeed("grep -r x-scheme-handler/acequia /run/current-system/sw/share/applications")
 
+    with subtest("every name goes to the filter only while the network blocks some"):
+        def asked():
+            return int(desktop.succeed("acequia dns status | sed -n 's/^queries: *\\([0-9]*\\).*/\\1/p'"))
+
+        source = "https://lists.invalid/list"
+        desktop.succeed("resolvectl default-route acequia0 | grep -q no")
+        server.succeed("echo blocked.example > /tmp/list")
+        server.succeed(f"{admin} group add filtered", f"{admin} group add-user filtered owner")
+        server.succeed(f"{admin} blocklist add filtered --url {source} --file /tmp/list")
+        desktop.wait_until_succeeds("resolvectl default-route acequia0 | grep -q yes", timeout=60)
+        before = asked()
+        desktop.execute("resolvectl query --cache=no outside.example")
+        assert asked() > before, "a name outside the network did not reach the filter"
+        server.succeed(f"{admin} blocklist remove filtered {source}")
+        desktop.wait_until_succeeds("resolvectl default-route acequia0 | grep -q no", timeout=60)
+
     with subtest("the service comes back with its identity"):
         desktop.succeed("systemctl restart acequia-service")
         desktop.wait_until_succeeds("ip addr show acequia0 | grep -q inet6", timeout=60)

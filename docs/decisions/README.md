@@ -19,7 +19,7 @@ topic you are about to change.
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 28 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 10 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 11 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 11 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
@@ -230,6 +230,7 @@ In each table, oldest first.
 | 2026-12-22 | [The DNS tab shows what the blocklists blocked, kept on the device only](dns.md#12-22-the-dns-tab-shows-what-the) |
 | 2026-12-23 | [Block lists are things of the organization, edited by network administrators; the coordinator keeps a copy](dns.md#12-23-block-lists-are-things-of-the) |
 | 2026-12-23 | [DNS blocks are rules; supersedes per-group lists and DNS profiles](dns.md#12-23-dns-blocks-are-rules) |
+| 2026-12-24 | [A desktop sends every name to the stub while the network blocks names on it](dns.md#12-24-every-name-goes-to-the-stub) |
 
 ### Client service and command line
 
