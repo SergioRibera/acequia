@@ -354,7 +354,11 @@ in
               ln -s "$bin" "$out/bin/$(basename "$bin")"
             done
             rm $out/bin/acequia
-            makeWrapper ${clientUnwrapped}/bin/acequia $out/bin/acequia \
+            # The app starts with the session through the path it runs from:
+            # istmo-autostart finds the wrapper of a copy beside it, named
+            # as `wrapProgram` does, and not of a binary in another package.
+            cp ${clientUnwrapped}/bin/acequia $out/bin/.acequia-wrapped
+            makeWrapper $out/bin/.acequia-wrapped $out/bin/acequia \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
           ''
       else

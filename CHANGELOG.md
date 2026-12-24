@@ -10,6 +10,11 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Fixed
+
+- The app installed with Nix starts with the session: its autostart entry
+  named the program without the libraries it needs.
+
 ## [0.1.0] - 2026-12-23
 
 The first release. Before 1.0, commands, configuration keys and the HTTP
