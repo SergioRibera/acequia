@@ -359,6 +359,7 @@ in
             # as `wrapProgram` does, and not of a binary in another package.
             cp ${clientUnwrapped}/bin/acequia $out/bin/.acequia-wrapped
             makeWrapper $out/bin/.acequia-wrapped $out/bin/acequia \
+              --inherit-argv0 \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath dlopenLibs}
           ''
       else
