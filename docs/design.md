@@ -287,7 +287,7 @@ checks its own grant before forwarding.
 ### DNS (`acequia-dns`)
 
 - Local stub resolver on every client: internal names from the netmap, split
-  DNS, per-group blocklists, cache.
+  DNS, blocklists by rule, cache.
 - Mesh names: `<device>.<org domain>` for the node and its netmap peers, AAAA
   = derived IPv6, A = the node's IPv4 alias, PTR for both; names of devices
   outside the netmap do not resolve and names under a mesh domain are never
@@ -300,6 +300,12 @@ checks its own grant before forwarding.
   not, or for lists imported from a file.
 - Lists have a name, a reason, and switches to tell people when they block
   and to let them ask; network admins edit them like rules.
+- DNS rules say who may not look up what, when and until when. The
+  coordinator sends each node the rules that name it, each with how close it
+  was written (everyone, group, person or device); the node evaluates hours
+  and ends itself, on the coordinator's clock. The closest rule wins and,
+  between equals, allow. They are not Cedar: Cedar decides pairs of devices,
+  and a list of a million names is not one.
 - Per-OS integration: systemd-resolved / NetworkManager / resolv.conf, Windows
   NRPT, macOS resolver configuration, mobile VPN DNS settings.
 - Browsers with their own DoH bypass system DNS; the resolver must handle the

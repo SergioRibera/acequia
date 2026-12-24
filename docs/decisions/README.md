@@ -14,16 +14,16 @@ topic you are about to change.
 | [foundations.md](foundations.md) | Product shape, components, addressing, identities and what comes from istmo. | 17 |
 | [policy.md](policy.md) | Cedar, the rules model, the compiler, explain and impact. | 8 |
 | [control-protocol.md](control-protocol.md) | Codec, transport, node sessions, netmap delivery, peers on demand and the frozen 1.0 formats. | 10 |
-| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 20 |
-| [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 14 |
-| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 11 |
+| [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 21 |
+| [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 20 |
+| [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 26 |
-| [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 7 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 9 |
-| [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 13 |
-| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 10 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 18 |
-| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 6 |
+| [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 10 |
+| [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
+| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 11 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 21 |
+| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 8 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 11 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
@@ -151,6 +151,7 @@ In each table, oldest first.
 | 2026-12-22 | [What the directory decides about a person, administrators do not undo; the operator can](admin-api.md#12-22-what-the-directory-decides) |
 | 2026-12-23 | [Members ask for a device or a blocked name; an ask changes no access](admin-api.md#12-23-members-ask) |
 | 2026-12-23 | [Owners run the directory over the control session; its credentials only travel there](admin-api.md#12-23-the-directory-over-the-session) |
+| 2026-12-23 | [DNS rules in the admin API; only network admins give a temporary permission](admin-api.md#12-23-dns-rules-in-the-admin-api) |
 
 ### Joining and sign-in
 
@@ -226,6 +227,7 @@ In each table, oldest first.
 | 2026-12-15 | [One download guard for nodes and coordinators](dns.md#12-15-one-download-guard-for-nodes-and) |
 | 2026-12-22 | [The DNS tab shows what the blocklists blocked, kept on the device only](dns.md#12-22-the-dns-tab-shows-what-the) |
 | 2026-12-23 | [Block lists are things of the organization, edited by network administrators; the coordinator keeps a copy](dns.md#12-23-block-lists-are-things-of-the) |
+| 2026-12-23 | [DNS blocks are rules; supersedes per-group lists and DNS profiles](dns.md#12-23-dns-blocks-are-rules) |
 
 ### Client service and command line
 
@@ -286,6 +288,7 @@ In each table, oldest first.
 | 2026-12-23 | [Administrators read the identity providers in the app (A19); they are changed on the server](app.md#12-23-administrators-read-the-identity-providers) |
 | 2026-12-23 | [The directory in the app (S01 to S12, G03), and asking (M12, M14)](app.md#12-23-the-directory-in-the-app) |
 | 2026-12-23 | [Screens of the block lists (L01 to L13)](app.md#12-23-screens-of-the-block-lists) |
+| 2026-12-23 | [DNS rules live in "Filtro DNS", not in "Reglas"; hours use the device's real time zone](app.md#12-23-dns-rules-in-the-app) |
 
 ### Organization analytics
 

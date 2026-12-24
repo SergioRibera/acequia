@@ -34,13 +34,16 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Exit nodes** with an optional kill switch, for desktops and phones. A
   hostile Wi-Fi cannot take public traffic out of the tunnel by claiming
   its addresses; access to the local network is a switch.
-- **DNS**: names of the network's devices, blocklists per group, and a
+- **DNS**: names of the network's devices, blocking by rule, and a
   history of blocked names that stays on the device.
 - **Block lists in the app**: public lists to choose from, your own from an
-  address or a file, and which groups use each. Every list can say why it
+  address or a file. Every list can say why it
   blocks, tell people when it does, and let them ask to unblock. The
   coordinator keeps a copy, so a list keeps working when its source is down.
-  The DNS profile option to block public encrypted DNS now takes effect.
+- **DNS rules**: block or allow lists and names for everyone, a group, a
+  person or a device, with exceptions, days and hours, and an end date. Asks
+  for a blocked name are answered with one, for a while or for good. The app
+  and the HTTP API say why a name is blocked.
 - **Apps** for the Linux desktop (tray) and Android, in English and
   Spanish, and the `acequia` command line. Several saved networks with
   switching.
@@ -55,7 +58,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   coordinator's command line.
 - **Asking administrators**: from a device they cannot reach or a name the DNS
   filter blocked, people ask for it after confirming what is sent. Whoever
-  runs the network writes the rule or allows the name, and answers.
+  runs the network writes the rule, and answers.
 - **Organization analytics**, off by default and shown to members before
   anything is collected, with exports and alerts.
 - **Diagnostics report** without keys, addresses or names, to share when

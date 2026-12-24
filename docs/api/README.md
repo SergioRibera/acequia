@@ -100,7 +100,7 @@ a token is shown once and cannot be shown again.
 | `devices:read` | Devices and pending approvals | yes | yes | yes |
 | `devices:approve` | Approve or reject pending devices | yes | | |
 | `devices:revoke` | Revoke devices | yes | | |
-| `rules:read` | Rules, history, requests | yes | yes | yes |
+| `rules:read` | Rules, history, requests, block lists, DNS rules and why a name is blocked | yes | yes | yes |
 | `rules:write` | Submit rule changes | | yes | |
 | `dns:write` | Submit DNS filtering changes | | yes | |
 | `audit:read` | Integration activity and the audit log | | | yes |
@@ -134,6 +134,9 @@ acequia-coordinator token revoke rrhh-onboarding --reason "rotated"
 | `POST /api/v1/devices/{id}/approve`, `/reject` | `devices:approve` | Decide a pending device |
 | `POST /api/v1/devices/{id}/revoke` | `devices:revoke` | Revoke a device |
 | `GET /api/v1/rules?cursor=` | `rules:read` | Rules and what they cover |
+| `GET /api/v1/dns/lists` | `rules:read` | Block lists rules can name |
+| `GET /api/v1/dns/rules` | `rules:read` | DNS rules, whether each applies now and until when |
+| `GET /api/v1/dns/explain` | `rules:read` | Why a name is blocked for a person or a device, or is not |
 | `GET /api/v1/history?before=` | `rules:read` | Policy versions |
 | `GET /api/v1/requests?mailbox=` | `rules:read` | Change requests (`mine`, `to_approve`, `closed`) |
 | `POST /api/v1/changes` | `rules:write` / `dns:write` | `201` applied, `202` requested |
@@ -148,8 +151,10 @@ UTC. Listings answer `{ "items": [...], "next_cursor": "..." | null }`; pass
 `next_cursor` back as `cursor` (or `before`).
 
 `POST /api/v1/changes` takes `rule_enable`, `rule_delete`, `undo`,
+`dns_rule_create`, `dns_rule_update`, `dns_rule_enable`, `dns_rule_delete`,
 `dns_profile` and `dns_allowed_domains` in this version; creating and
-editing rules stays in the app.
+editing access rules stays in the app. `dns_profile` and
+`dns_allowed_domains` write the group's own DNS rules.
 
 ### Errors
 

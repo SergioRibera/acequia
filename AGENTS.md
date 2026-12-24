@@ -76,8 +76,11 @@ what is missing for 1.0, with the state of each item;
   line and never tried against a live identity provider ([docs/ops/scim.md](docs/ops/scim.md)).
 - **Block lists:** public, from a URL or a file, edited by network admins with
   history and approval; per list, a notification when it blocks and whether
-  people may ask. Blocks as rules (people, schedules) are only a proposal:
-  [design/dns-rules.md](design/dns-rules.md).
+  people may ask.
+- **DNS rules:** block or allow lists and names for everyone, groups, people
+  or devices, with exceptions, hours and an end; the closest rule wins, and
+  between equals allow. They replaced DNS profiles and per-group filters
+  ([design/dns-rules.md](design/dns-rules.md)).
 - **Asks:** members ask for a device or a blocked name; network admins answer.
   An ask changes no access.
 - **Not built:** federation.

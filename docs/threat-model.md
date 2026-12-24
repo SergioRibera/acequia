@@ -210,6 +210,12 @@ says.
   the coordinator only if the person confirms asking for it. Each device is
   told the names and reasons of the lists it applies, not of the others.
   (2026-12-23 "Block lists are things of the organization".)
+- DNS rules are a filter of names, not a firewall: an application with its own
+  resolver, a personal VPN or an address typed by hand gets through. Each
+  device is sent only the rules that name it. Their hours follow the
+  coordinator's clock, so changing the device's clock moves no window. A
+  device whose software knows no rules blocks at every hour what a rule
+  blocks at some. (2026-12-23 "DNS blocks are rules".)
 - Diagnostics reports leave only when the person shares one; keys, codes,
   addresses and, by default, names are removed. (2026-12-21 "A diagnostics
   report a person can send".)

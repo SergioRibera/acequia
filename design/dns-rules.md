@@ -1,8 +1,9 @@
-# DNS blocks as rules (proposal)
+# DNS blocks as rules
 
-**Not built and not approved.** This is what blocks could become after the
-block lists of 2026-12-23, and what has to be decided first. Screens:
-[dns-rules.html](dns-rules.html), to open in a browser.
+**Built on 2026-12-23**, with the five recommendations at the end. This is the
+proposal as it was approved; what was built, and where it differs, is in
+[docs/decisions/dns.md](../docs/decisions/dns.md#12-23-dns-blocks-are-rules).
+Screens: [dns-rules.html](dns-rules.html), to open in a browser.
 
 ## The problem
 
@@ -105,7 +106,9 @@ Each writes a normal rule, visible with the others.
 
 Step 1 alone solves "Lucía until Friday" and "except marketing".
 
-## To decide
+## What was decided
+
+Each as recommended.
 
 1. **Build it, and with which first step?** Recommended: step 1, then 2.
 2. **Allow beats block at the same level?** Recommended: yes, as today.

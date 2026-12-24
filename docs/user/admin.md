@@ -12,7 +12,7 @@ approvals, and is meant for setup and emergencies.
 | Role | May |
 |---|---|
 | Owner (Propietario) | everything, including roles, organization settings, API tokens and webhooks |
-| Network admin (Admin de red) | access rules, DNS profiles, exit nodes, shares, restore and undo |
+| Network admin (Admin de red) | access rules, DNS rules and lists, exit nodes, shares, restore and undo |
 | People admin (Admin de personas) | users, groups, invitations, devices and memberships of people without roles |
 | Auditor | read everything |
 
@@ -104,9 +104,27 @@ network admins manage them in Admin, DNS filter:
 2. Say **why it blocks**, whether people are **told when it blocks**, and
    whether they **may ask to unblock**. Notifications suit lists like social
    networks; with ads they would not stop.
-3. **Choose the groups**: open a group and switch its lists on. A device in
-   several groups gets the lists of all of them, and a name allowed in any of
-   them is allowed.
+3. **Write a rule** that uses the list. A list no rule names blocks nothing.
+
+**DNS rules** say who gets what blocked. In Admin, DNS filter, the plus
+button opens one:
+
+- **Block or allow** lists, names with their subdomains, or both. A block can
+  also cover public encrypted DNS.
+- **Who**: everyone, groups, people or devices, and **Except** for those it
+  leaves out.
+- **When**: always, or on some days and hours of a time zone you choose. The
+  hours do not depend on where each device is.
+- **Until**: no end, one hour, today, 7 days or a date. When it ends, the rule
+  stays in the list, off and marked as expired.
+
+When two rules disagree about a name, the one closest to the person wins: a
+rule for a person or a device beats one for a group, and that one beats one
+for everyone. Between two as close, the one that allows wins. (Access rules
+are the other way round: there, a block always wins.)
+
+**Why is it blocked?** takes a person or device and a name, and answers with
+the rule and the list that decide, and the other rules that name it.
 
 Changes are in the history, can be undone, and wait for a second
 administrator where the network asks for one. Lists from an address are
@@ -114,6 +132,9 @@ checked every day; if one stops working, the last good version stays in use.
 
 Good to know:
 
+- What is already open when a block starts may go on for a while; new lookups
+  stop within a minute.
+- Rules do not count time of use, such as one hour of videos a day.
 - Blocking is by name, not by address or app. A person with their own VPN or
   encrypted DNS gets around it: switch on **Block public encrypted DNS** and
   add the list of ways around the filter to make that harder.
@@ -136,9 +157,10 @@ a notice and find the requests under Admin, Member requests:
 
 - For a device, **Create rule** opens a rule with the person and the device
   already filled in. Mark the request as done once the rule is applied.
-- For a name, **Allow in** a group adds it to the names that group's filter
-  lets through, for everybody in the group. If the change needs approval, the
-  request stays open until you mark it as done.
+- For a name, allow it **only for that person for a while** (one hour, today
+  or 7 days), only for them always, or for a whole group. Each choice writes a
+  DNS rule you can see, change or turn off later. If the change needs
+  approval, the request stays open until you mark it as done.
 - **Reject** sends the reason you write.
 
 A request changes no access by itself. People see their requests and the
