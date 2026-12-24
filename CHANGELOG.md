@@ -10,9 +10,10 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
-**No version has been released.** The workspace says `0.1.0` and there are
-no tags or packages. This section describes what the first release would
-contain, not changes from an earlier one. What still blocks a 1.0 is in
+## [0.1.0] - 2026-12-23
+
+The first release. Before 1.0, commands, configuration keys and the HTTP
+API may still change; the notes will say so. What still blocks a 1.0 is in
 [docs/production-readiness.md](docs/production-readiness.md).
 
 ### Added
@@ -37,9 +38,8 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **DNS**: names of the network's devices, blocking by rule, and a
   history of blocked names that stays on the device.
 - **Block lists in the app**: public lists to choose from, your own from an
-  address or a file. Every list can say why it
-  blocks, tell people when it does, and let them ask to unblock. The
-  coordinator keeps a copy, so a list keeps working when its source is down.
+  address or a file. Every list can say why it blocks, tell people when it
+  does, and let them ask to unblock. The coordinator keeps a copy, so a list keeps working when its source is down.
 - **DNS rules**: block or allow lists and names for everyone, a group, a
   person or a device, with exceptions, days and hours, and an end date. Asks
   for a blocked name are answered with one, for a while or for good. The app
@@ -66,7 +66,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
 - **Updates**: the app and `acequia update` tell when there is a new
   version, more insistently when an access rule requires it. An
   administrator can have the service install it, by command or by itself
-  (off by default), once releases are signed.
+  (off by default).
 - **Operator tools** on the coordinator's command line: `doctor` checks an
   installation, `device revoke-bulk` answers an incident, `export` and `user
   export` write what is held as JSON, `user erase` removes a person and leaves
@@ -74,6 +74,7 @@ contain, not changes from an earlier one. What still blocks a 1.0 is in
   the history (kept without limit by default).
 - **Packages** for Debian, Ubuntu, Fedora and Arch (x86_64 and aarch64,
   glibc 2.35 or newer), an install script, SBOMs and build provenance.
+- **NixOS module** of the client, in the flake.
 - **Container images** of the coordinator and the headless node, without a
   shell and without privileges beyond `NET_ADMIN` for the node.
 

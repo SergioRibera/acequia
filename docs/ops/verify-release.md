@@ -3,11 +3,6 @@
 How to check, before installing, that a file is the one the project's
 release workflow built, and what is inside it.
 
-**State today:** no release exists, and
-`.github/workflows/release.yml` has never run on GitHub. The SBOM script
-was run locally; the attestation and publishing steps were only linted.
-What follows is how the first release is meant to be checked.
-
 ## What a release carries
 
 | File | What it proves | Who can check |

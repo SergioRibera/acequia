@@ -6,7 +6,7 @@ each pair of versions can do together is in
 [compatibility.md](../compatibility.md#4-version-skew), and which versions
 get fixes in the [release policy](../release-policy.md).
 
-No version has been released yet, so no upgrade between two releases has
+`0.1.0` is the first release, so no upgrade between two releases has
 been tried. What is tested is the package upgrade below (the same binaries
 repackaged as a newer version), and databases of every earlier migration
 opened by the current coordinator.

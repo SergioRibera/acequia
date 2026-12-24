@@ -10,7 +10,7 @@ to do. Tick a box when it was done, not when it should work.
 Created once, on a trusted machine, outside the repository. Losing either
 one cannot be undone: keep two offline copies of each.
 
-- [ ] **Android keystore.** Every later version has to be signed with it.
+- [x] **Android keystore.** Every later version has to be signed with it.
 
   ```sh
   umask 077
@@ -22,7 +22,7 @@ one cannot be undone: keep two offline copies of each.
   It asks for one password: store it as both `ANDROID_STORE_PASSWORD` and
   `ANDROID_KEY_PASSWORD`. `ANDROID_KEY_ALIAS` is `acequia`.
 
-- [ ] **Update key**, as [release-signing.md](ops/release-signing.md#release-manifest)
+- [x] **Update key**, as [release-signing.md](ops/release-signing.md#release-manifest)
   describes. Both halves are secrets of the repository **before** the first
   release: devices installed from a build without it are told of new versions but
   never install them.
@@ -30,15 +30,15 @@ one cannot be undone: keep two offline copies of each.
 ## 2. Repository
 
 - [x] Create it, empty: <https://github.com/SergioRibera/acequia>.
-- [ ] Push `main` only (`git push origin main`), never with `--mirror` or
+- [x] Push `main` only (`git push origin main`), never with `--mirror` or
   `--all`: a working copy can hold private references of editors.
 - [ ] Turn on private vulnerability reports (Settings > Security):
   [SECURITY.md](../SECURITY.md) sends people there.
-- [ ] Store the secrets of [release-signing.md](ops/release-signing.md):
+- [x] Store the secrets of [release-signing.md](ops/release-signing.md):
   the four of Android, `UPDATE_SIGNING_KEY` and `UPDATE_PUBLIC_KEY`; the
   rest are optional.
 - [ ] Protect `main` and the tags `v*`.
-- [ ] CI passes on GitHub. It has only run locally, job by job.
+- [x] CI passes on GitHub.
 
 ## 3. Rehearsal
 

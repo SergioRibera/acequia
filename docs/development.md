@@ -123,8 +123,6 @@ workflow by hand with a tag:
   public half (`UPDATE_PUBLIC_KEY`) is compiled into them. Tags with a `-` are
   pre-releases.
 
-The release workflow has never run on GitHub.
-
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `just lint`, the tests in four groups,

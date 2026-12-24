@@ -5,9 +5,7 @@ made. What may change in formats and how far apart two versions can be is
 in [compatibility.md](compatibility.md); how to upgrade in
 [ops/upgrade.md](ops/upgrade.md).
 
-**State today:** nothing has been released. The workspace version is
-`0.1.0`, no tag exists and the release workflow has never run on GitHub.
-This policy applies from the first release.
+The first release is `0.1.0`; this policy applies from it.
 
 ## Version numbers
 

@@ -5,8 +5,7 @@ x86_64 and aarch64 Linux. They are built by Nix (`nix/images.nix`) and hold
 the program, the libraries it links, the CA certificates and, in the node,
 `nft`: no shell and no package manager.
 
-**State today:** no release exists, so nothing is on the registry yet.
-Build them with `nix build .#acequia-coordinator-image` and
+To build them yourself: `nix build .#acequia-coordinator-image` and
 `nix build .#acequia-node-image`, then `docker load -i result`.
 `scripts/image-test.sh` runs both with Docker on x86_64; Podman,
 Kubernetes and aarch64 have not been tried.

@@ -8,10 +8,10 @@ organization joins one private network, devices reach each other directly
 reach is decided by identity-based policy over users, groups and devices. On
 top of the mesh it provides exit nodes (full-tunnel VPN through the
 organization's servers) and policy-driven DNS (internal names, split DNS and
-per-group blocklists). Design: [docs/design.md](docs/design.md).
+rules that block names). Design: [docs/design.md](docs/design.md).
 
 Self-hosting is the only offering: every organization brings its own servers
-and domain. Nothing is published yet (version `0.1.0`, no release).
+and domain. The first release is `0.1.0`.
 
 Built on istmo: the root package is the client app (Freya UI and tray on
 desktop, the whole client on Android/iOS), generated from the istmo template.
@@ -60,7 +60,7 @@ what is missing for 1.0, with the state of each item;
   organization analytics.
 - **Updates:** the client service and the phone tunnel read the signed
   `latest.json` and tell; the service installs with the system's package
-  tool when an administrator asks. No release key is pinned yet, so builds
+  tool when an administrator asks. Release builds pin the update key; others
   only tell.
 - **Coordinator:** SQLite and Postgres, admin API over the control session,
   HTTP API with tokens and webhooks, metrics, backup and restore, key
