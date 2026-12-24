@@ -93,7 +93,6 @@ fn lab_tour() {
         ("lab-M10-peer", Tab::Network, Route::Network, "pc-lab"),
         ("lab-A09-usuario", Tab::Admin, Route::Users, "sergio"),
         ("lab-A12-grupo", Tab::Admin, Route::Groups, "lab"),
-        ("lab-P26-dns-grupo", Tab::Admin, Route::DnsAdmin, "lab"),
         ("lab-P03-regla", Tab::Admin, Route::Rules, "lab"),
         ("lab-P21-version", Tab::Admin, Route::History, "v1"),
     ];
@@ -372,10 +371,10 @@ fn lab_admin_rules_history_requests_and_check() {
     assert!(h.has("De sergio, en lab"), "{:?}", h.texts());
 }
 
-/// A file is imported over the control session, a group applies it, and
-/// the coordinator answers with both.
+/// A file is imported over the control session, a rule written in the
+/// editor blocks it for a group, and the coordinator explains it.
 #[test]
-fn lab_imports_a_block_list() {
+fn lab_blocks_an_imported_list_with_a_rule() {
     let lab = Lab::start();
     let mut h = open(&lab, Tab::Admin, Route::AddDnsList, "Desde un archivo");
     *h.platform.picked.borrow_mut() = Some(Ok(acequia::backend::PickedText {
@@ -385,31 +384,51 @@ fn lab_imports_a_block_list() {
     h.click("Desde un archivo");
     h.wait_for("obra.txt");
     h.click("Agregar lista");
-    h.wait_for("Lista agregada. Ahora elegí qué grupos la usan");
+    h.wait_for("Lista agregada. Ahora usala en una regla");
+
+    let mut h = open(&lab, Tab::Admin, Route::DnsLists, "obra");
+    wait_part(&mut h, "2 dominios");
+    h.click("obra");
+    h.wait_for("Usar en una regla nueva");
+    h.click("Usar en una regla nueva");
+    h.wait_for("Revisar y guardar");
+    h.click("Agregar");
+    h.wait_for("sergio");
+    h.click_last("sergio");
+    h.click_part("Listo, 1");
+    h.click("Siempre");
+    h.click("Solo en horario");
+    h.click("Listo");
+    h.click("Revisar y guardar");
+    h.wait_for("Revisar la regla");
+    h.click("Guardar");
+    h.wait_for("Regla guardada");
 
     let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "obra");
-    wait_part(&mut h, "2 dominios");
-    h.click_last("lab");
-    h.wait_for("Bloquear DNS cifrado público");
-    h.click_toggle_of("obra");
-    h.click("Guardar cambios");
-    h.wait_for("Se guardó el filtro del grupo");
-    let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "2 listas");
-    h.click("obra");
-    h.wait_for("Grupos que la usan");
-    assert!(h.has("lab"), "{:?}", h.texts());
+    assert!(
+        h.has_part("Lunes a viernes, 8:00 a 20:00"),
+        "{:?}",
+        h.texts()
+    );
+    h.shot("lab-A17-reglas");
+    h.click("¿Por qué se bloquea?");
+    h.click("Elegir");
+    h.wait_for("sergio");
+    h.click_last("sergio");
+    h.click("www.instagram.com");
+    h.type_text("www.uno.example");
+    h.click("Averiguar");
+    h.wait_for("Reglas que lo nombran");
+    h.shot("lab-A17-por-que");
 }
 
-/// Filtro DNS by group, its lists, and Exit nodes with none offered.
+/// Filtro DNS with what the lab's old group profile became, and Exit nodes
+/// with none offered.
 #[test]
 fn lab_admin_dns_and_exit_nodes() {
     let lab = Lab::start();
-    let mut h = open(&lab, Tab::Admin, Route::DnsAdmin, "Por grupo");
-    assert!(h.has("1 lista"), "{:?}", h.texts());
-    assert!(!h.has("Pedidos de desbloqueo"), "{:?}", h.texts());
-    h.click_last("lab");
-    h.wait_for("lists.example: ads.txt");
-    assert!(h.has("Listas de bloqueo"), "{:?}", h.texts());
+    let h = open(&lab, Tab::Admin, Route::DnsAdmin, "Listas de bloqueo");
+    assert!(h.has("lists.example: ads.txt"), "{:?}", h.texts());
     let _ = open(
         &lab,
         Tab::Admin,

@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use super::offload::{UiSender, ui_channel};
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
-use acequia_ipc::dns_history::DnsListInfo;
+use acequia_ipc::dns_history::{DnsListInfo, DnsRuleInfo};
 use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
@@ -41,16 +41,20 @@ use self::state::Context;
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, Change, ChangeRequest, Connection, CoordinatorInfo, DeviceApproval,
-    DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsAdmin, DnsGroup, DnsInfo, Enrollment,
-    ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail,
-    GroupId, GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite,
-    InviteId, InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
+    DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsInfo, Enrollment, ExitChoice,
+    ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail, GroupId,
+    GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite, InviteId,
+    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
     NewProvider, OrgSettings, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview,
     RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList,
-    SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, TargetKind,
+    SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, Target, TargetKind,
     UserDetail, UserId, UserSummary,
 };
 use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
+use crate::backend::types::{
+    AllowedName, DnsExplained, DnsList, DnsListId, DnsListSpec, DnsRule, DnsRuleForm, DnsRuleId,
+    DnsRuleReach, PickedText,
+};
 use crate::backend::types::{
     Ask, AskBox, AskId, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping, ScimPerson,
     ScimProvider, ScimStatus,
@@ -59,7 +63,6 @@ use crate::backend::types::{
     Created, DelegableRole, Delivery, DeliveryState, IntegrationsSummary, NewToken, NewWebhook,
     Page, Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
-use crate::backend::types::{DnsGroupFilter, DnsList, DnsListId, DnsListSpec, PickedText};
 use crate::backend::types::{ReauthSettings, Reauthentication, Suspension};
 
 /// How long the notice relay waits before subscribing again after the
@@ -160,9 +163,57 @@ fn list_words(reply: Result<Reply, BackendError>) -> Vec<DnsListInfo> {
     }
 }
 
+/// The DNS rules in force on this device; none when they are not known.
+fn rules_in_force(reply: Result<Reply, BackendError>) -> Vec<DnsRuleInfo> {
+    match reply {
+        Ok(Reply::DnsRules(rules)) => rules,
+        _ => Vec::new(),
+    }
+}
+
+/// When what `source` (a list, or a rule by its name) blocks stops being
+/// blocked: once the last rule that blocks it is over.
+fn blocked_until(rules: &[DnsRuleInfo], source: &str) -> Option<i64> {
+    rules
+        .iter()
+        .filter(|rule| !rule.allows)
+        .filter(|rule| rule.label == source || rule.lists.iter().any(|list| list == source))
+        .map(|rule| rule.until)
+        .reduce(|a, b| a.zip(b).map(|(a, b)| a.max(b)))
+        .flatten()
+}
+
+/// What rules for this person or device let through.
+fn allowed_names(rules: &[DnsRuleInfo]) -> Vec<AllowedName> {
+    let mut allowed: Vec<AllowedName> = Vec::new();
+    for rule in rules.iter().filter(|rule| rule.allows && rule.personal) {
+        for (name, is_list) in rule
+            .names
+            .iter()
+            .map(|name| (name, false))
+            .chain(rule.lists.iter().map(|list| (list, true)))
+        {
+            match allowed
+                .iter_mut()
+                .find(|known| known.name == *name && known.is_list == is_list)
+            {
+                Some(known) => {
+                    known.until = known.until.zip(rule.until).map(|(a, b)| a.max(b));
+                }
+                None => allowed.push(AllowedName {
+                    name: name.clone(),
+                    is_list,
+                    until: rule.until,
+                }),
+            }
+        }
+    }
+    allowed
+}
+
 /// The DNS history the service answered, timed from now and explained by
-/// `lists`.
-fn dns_history(reply: Reply, lists: &[DnsListInfo]) -> Option<DnsHistory> {
+/// `lists` and `rules`.
+fn dns_history(reply: Reply, lists: &[DnsListInfo], rules: &[DnsRuleInfo]) -> Option<DnsHistory> {
     use acequia_ipc::dns_history::DnsBlockSource;
 
     let Reply::DnsHistory(page) = reply else {
@@ -188,6 +239,10 @@ fn dns_history(reply: Reply, lists: &[DnsListInfo]) -> Option<DnsHistory> {
                     domain: name.name,
                     reason: list.map(|list| list.reason.clone()).unwrap_or_default(),
                     asks: list.is_none_or(|list| list.requests),
+                    until: match &name.blocked_by {
+                        DnsBlockSource::List { origin } => blocked_until(rules, origin),
+                        DnsBlockSource::Local => None,
+                    },
                     blocked_by: match name.blocked_by {
                         DnsBlockSource::List { origin } => BlockedBy::List(if list.is_some() {
                             origin
@@ -655,7 +710,13 @@ fn relay_notices(client: &Client, ctx: &Arc<Context>, tx: &UiSender<BackendEvent
                     }
                 }
                 Ok(Some(Event::NameBlocked(blocked))) => {
-                    let told = BackendEvent::Notice(notices::name_blocked(&blocked));
+                    let rules = rules_in_force(
+                        client
+                            .request(&Request::DnsRules)
+                            .map_err(admin::client_error),
+                    );
+                    let until = blocked_until(&rules, &blocked.list.name);
+                    let told = BackendEvent::Notice(notices::name_blocked(&blocked, until));
                     if tx.send(told).is_err() {
                         return;
                     }
@@ -1130,12 +1191,14 @@ impl Backend for IpcBackend {
         let status = self.call(Request::Status);
         let history = self.call(history_page(RECENT_BLOCKED));
         let words = self.call(Request::DnsLists);
+        let rules = self.call(Request::DnsRules);
         Box::pin(async move {
             let Reply::Dns(dns) = call.await? else {
                 return Err(unexpected());
             };
             let enabled = matches!(status.await?, Reply::Status(s) if s.preferences.accept_dns);
             let words = list_words(words.await);
+            let rules = rules_in_force(rules.await);
             Ok(DnsInfo {
                 enabled,
                 enforced: false,
@@ -1148,7 +1211,8 @@ impl Backend for IpcBackend {
                 history: history
                     .await
                     .ok()
-                    .and_then(|page| dns_history(page, &words)),
+                    .and_then(|page| dns_history(page, &words, &rules)),
+                allowed: allowed_names(&rules),
             })
         })
     }
@@ -1156,9 +1220,12 @@ impl Backend for IpcBackend {
     fn dns_history(&self) -> Pending<DnsHistory> {
         let call = self.call(history_page(acequia_ipc::dns_history::MAX_DNS_HISTORY_PAGE));
         let lists = self.call(Request::DnsLists);
+        let rules = self.call(Request::DnsRules);
         Box::pin(async move {
             let page = call.await?;
-            dns_history(page, &list_words(lists.await)).ok_or_else(unexpected)
+            let lists = list_words(lists.await);
+            let rules = rules_in_force(rules.await);
+            dns_history(page, &lists, &rules).ok_or_else(unexpected)
         })
     }
 
@@ -1191,10 +1258,6 @@ impl Backend for IpcBackend {
 
     fn answer_ask(&self, id: AskId, granted: bool, reason: String) -> Pending<()> {
         admin::answer_ask(&self.admin(), id, granted, reason)
-    }
-
-    fn allow_domain(&self, group: GroupId, domain: String, note: String) -> Pending<Submitted> {
-        admin::allow_domain(&self.admin(), group, domain, note)
     }
 
     fn account(&self) -> Pending<Account> {
@@ -1675,12 +1738,6 @@ impl Backend for IpcBackend {
     fn shares(&self) -> Pending<Vec<Share>> {
         admin::shares(&self.admin())
     }
-    fn dns_profiles(&self) -> Pending<DnsAdmin> {
-        admin::dns_profiles(&self.admin())
-    }
-    fn dns_group(&self, group: GroupId) -> Pending<DnsGroup> {
-        admin::dns_group(&self.admin(), group)
-    }
     fn dns_lists(&self) -> Pending<Vec<DnsList>> {
         admin::dns_lists(&self.admin())
     }
@@ -1698,9 +1755,30 @@ impl Backend for IpcBackend {
     fn refresh_dns_list(&self, id: DnsListId) -> Pending<()> {
         admin::refresh_dns_list(&self.admin(), id)
     }
-    fn set_dns_group(&self, group: GroupId, filter: DnsGroupFilter) -> Pending<Submitted> {
-        admin::set_dns_group(&self.admin(), group, filter)
+    fn dns_rules(&self) -> Pending<Vec<DnsRule>> {
+        admin::dns_rules(&self.admin())
     }
+    fn preview_dns_rule(&self, id: Option<DnsRuleId>, rule: DnsRuleForm) -> Pending<DnsRuleReach> {
+        admin::preview_dns_rule(&self.admin(), id, rule)
+    }
+    fn save_dns_rule(
+        &self,
+        id: Option<DnsRuleId>,
+        rule: DnsRuleForm,
+        note: String,
+    ) -> Pending<Submitted> {
+        admin::save_dns_rule(&self.admin(), id, rule, note)
+    }
+    fn turn_dns_rule(&self, id: DnsRuleId, enabled: bool) -> Pending<Submitted> {
+        admin::turn_dns_rule(&self.admin(), id, enabled)
+    }
+    fn delete_dns_rule(&self, id: DnsRuleId) -> Pending<Submitted> {
+        admin::delete_dns_rule(&self.admin(), id)
+    }
+    fn explain_dns(&self, who: Target, name: String) -> Pending<DnsExplained> {
+        admin::explain_dns(&self.admin(), who, name)
+    }
+
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture> {
         admin::posture(&self.admin(), device)
     }

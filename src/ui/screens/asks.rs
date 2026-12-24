@@ -5,13 +5,18 @@
 use acequia_i18n::t;
 use freya::prelude::*;
 
+use super::dns_rules::{For, permission, rule_and_list};
 use super::{loaded, page, pair, show_more};
-use crate::backend::{Ask, AskBox, AskState, AskSubject, BackendError, Submitted, Target};
+use crate::backend::clock::Clock;
+use crate::backend::{
+    Ask, AskBox, AskId, AskState, AskSubject, BackendError, BackendHandle, DnsExplained,
+    DnsOutcome, DnsRuleForm, DnsRuleRole, GroupId, Pending, Submitted, Target,
+};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Art, Banner, Btn, ChipItem, ChipTone, DetailRow, ListEnd, ListLead, ListRow, NavRow,
-    Snack, StackHeader, StateScreen, TextField, Tone, action_bar, avatar, card, hint, line,
-    modal_labelled, rows, section, sentence, text,
+    RadioGroup, Segmented, SelectCard, Snack, StackHeader, StateScreen, TextField, Tone,
+    action_bar, avatar, card, hint, line, modal_labelled, rows, section, sentence, stack_bar, text,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::rules::Draft;
@@ -311,35 +316,77 @@ impl Component for AskScreen {
             .and_then(|s| s.admin)
             .is_some_and(crate::backend::AdminRoles::can_change_rules);
         let pending = ask.state == AskState::Pending;
+        let clock = backend.clock();
+        let explained = {
+            let (who, subject) = (ask.author.clone(), ask.subject.clone());
+            let asked = pending && decides;
+            use_load(move |b| match &subject {
+                AskSubject::Domain(name) if asked => {
+                    let found = b.explain_dns(who.clone(), name.clone());
+                    let found: Pending<Option<DnsExplained>> =
+                        Box::pin(async move { found.await.map(Some) });
+                    found
+                }
+                _ => Box::pin(async { Ok(None) }),
+            })
+        };
+        let explained = explained.state.read().ready().cloned().flatten();
+        let give = use_state(|| Give::While(For::Week));
+        let blocked = explained
+            .as_ref()
+            .is_none_or(|found| found.outcome == DnsOutcome::Blocked);
+        // What a rule written from here allows, when one is of use.
+        let rule = match &ask.subject {
+            AskSubject::Domain(name) if blocked => Some(give.read().rule(
+                &ask.author,
+                &ask.filtered_by,
+                explained.as_ref(),
+                name,
+                &clock,
+            )),
+            _ => None,
+        };
         let mut body = summary(ask, p);
         if pending && decides {
-            body.extend(ways(ask, store, &backend, busy, p));
+            body.extend(match &ask.subject {
+                AskSubject::Device(device) => device_ways(&ask.author, device, store, p),
+                AskSubject::Domain(_) => domain_ways(ask, explained.as_ref(), give, p),
+            });
         } else if pending {
             body.push(hint(t!("asks-network-admins-answer"), p).into_element());
         }
         let id = ask.id;
         let answer = backend.clone();
+        let note = t!("asks-asked-by", name = ask.author.label());
         let bar = (pending && decides).then(|| {
-            action_bar(
-                None,
-                vec![
-                    Btn::new(t!("requests-reject"))
-                        .secondary()
-                        .fill()
-                        .on_press(move || refusing.set(true))
-                        .into_element(),
-                    Btn::new(t!("asks-mark-done"))
-                        .fill()
-                        .loading(*busy.read())
-                        .on_press(move || {
-                            let future = answer.answer_ask(id, true, String::new());
-                            run(busy, future, move |r| answered(store, r, true));
-                        })
-                        .into_element(),
-                ],
-                p,
-            )
-            .into_element()
+            let refuse = Btn::new(t!("requests-reject"))
+                .secondary()
+                .fill()
+                .on_press(move || refusing.set(true))
+                .into_element();
+            let give = Btn::new(match &rule {
+                Some(rule) => rule.until.map_or_else(
+                    || t!("asks-allow").to_owned(),
+                    |until| t!("asks-allow-until", until = clock.until(until)),
+                ),
+                None => t!("asks-mark-done").to_owned(),
+            })
+            .fill()
+            .loading(*busy.read())
+            .on_press(move || {
+                let Some(rule) = rule.clone() else {
+                    let future = answer.answer_ask(id, true, String::new());
+                    run(busy, future, move |r| answered(store, r, true));
+                    return;
+                };
+                allow(id, rule, note.clone(), &answer, busy, store);
+            })
+            .into_element();
+            if matches!(ask.subject, AskSubject::Domain(_)) {
+                stack_bar(vec![give, refuse], p).into_element()
+            } else {
+                action_bar(None, vec![refuse, give], p).into_element()
+            }
         });
         let title = t!("asks-of", name = ask.author.label());
         page(StackHeader::new(title, store.back_action()), body, bar).maybe(*refusing.read(), |r| {
@@ -435,91 +482,190 @@ fn summary(ask: &Ask, p: Palette) -> Vec<Element> {
     out
 }
 
-/// How to give it: a rule for a device, a group's allowed names for a
-/// domain.
-fn ways(
-    ask: &Ask,
-    store: Store,
-    backend: &crate::backend::BackendHandle,
-    busy: State<bool>,
-    p: Palette,
-) -> Vec<Element> {
-    let mut out = vec![section(t!("asks-to-give-it"), p).into_element()];
-    match &ask.subject {
-        AskSubject::Device(device) => {
-            let (who, reaches) = (ask.author.clone(), device.clone());
-            out.push(
-                rows(
-                    p,
-                    vec![
-                        NavRow::new(IconName::Rules, t!("asks-create-rule"))
-                            .on_press(move || {
-                                let mut next = Draft::new_rule();
-                                next.rule.who.any_of = vec![who.clone()];
-                                next.rule.reaches.any_of = vec![reaches.clone()];
-                                let mut draft = store.draft;
-                                draft.set(next);
-                                store.go(Route::RuleEditor);
-                            })
-                            .into_element(),
-                    ],
-                )
-                .into_element(),
-            );
-            out.push(hint(t!("asks-then-mark-done"), p).into_element());
-        }
-        AskSubject::Domain(_) if ask.filtered_by.is_empty() => out.push(
-            Banner::new(
-                Tone::Info,
-                t!("asks-no-group-filters"),
-                t!("asks-no-group-filters-body"),
-            )
-            .into_element(),
-        ),
-        AskSubject::Domain(domain) => {
-            let items = ask
-                .filtered_by
-                .iter()
-                .map(|(group, name)| {
-                    let (group, id) = (*group, ask.id);
-                    let (domain, backend) = (domain.clone(), backend.clone());
-                    let note = t!("asks-asked-by", name = ask.author.label());
-                    NavRow::new(IconName::Users, t!("asks-allow-in", group = name))
-                        .enabled(!*busy.read())
-                        .on_press(move || {
-                            let answer = backend.clone();
-                            let future = backend.allow_domain(group, domain.clone(), note.clone());
-                            // One step for the administrator: what applied
-                            // at once is answered too.
-                            let both: crate::backend::Pending<Submitted> = Box::pin(async move {
-                                let submitted = future.await?;
-                                if matches!(submitted, Submitted::Applied { .. }) {
-                                    answer.answer_ask(id, true, String::new()).await?;
-                                }
-                                Ok(submitted)
-                            });
-                            run(busy, both, move |r| match r {
-                                Ok(Submitted::Applied { .. }) => answered(store, Ok(()), true),
-                                Ok(_) => {
-                                    store.bump();
-                                    store.snack(
-                                        Snack::success("ask", t!("asks-waits-for-approval"))
-                                            .action(t!("asks-see"), move || {
-                                                store.go(Route::Requests);
-                                            }),
-                                    );
-                                }
-                                Err(e) => answered(store, Err(e), true),
-                            });
-                        })
-                        .into_element()
-                })
-                .collect();
-            out.push(rows(p, items).into_element());
-            out.push(hint(t!("asks-allow-in-hint"), p).into_element());
+/// How an administrator lets somebody through to a blocked name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Give {
+    /// Only them, for a while.
+    While(For),
+    /// Only them, always.
+    Always,
+    /// One of the groups that filter for them, by position.
+    Group(usize),
+}
+
+impl Give {
+    /// The rule it writes.
+    fn rule(
+        self,
+        author: &Target,
+        groups: &[(GroupId, String)],
+        explained: Option<&DnsExplained>,
+        name: &str,
+        clock: &Clock,
+    ) -> DnsRuleForm {
+        match self {
+            Self::While(length) => permission(author, name, Some(length.end(clock))),
+            Self::Always => permission(author, name, None),
+            Self::Group(i) => {
+                let who = groups.get(i).map_or_else(
+                    || author.clone(),
+                    |(id, group)| group_target(*id, group, explained),
+                );
+                permission(&who, name, None)
+            }
         }
     }
+}
+
+/// A group as rules name it, with its size when the rules that block say
+/// it.
+fn group_target(id: GroupId, name: &str, explained: Option<&DnsExplained>) -> Target {
+    explained
+        .into_iter()
+        .flat_map(|found| &found.rules)
+        .flat_map(|rule| &rule.rule.form.who.any_of)
+        .find(|target| matches!(target, Target::Group { id: other, .. } if *other == id))
+        .cloned()
+        .unwrap_or_else(|| Target::Group {
+            id,
+            name: name.to_owned(),
+            people: 0,
+            devices: 0,
+        })
+}
+
+/// A device is given with an access rule.
+fn device_ways(author: &Target, device: &Target, store: Store, p: Palette) -> Vec<Element> {
+    let (who, reaches) = (author.clone(), device.clone());
+    vec![
+        section(t!("asks-to-give-it"), p).into_element(),
+        rows(
+            p,
+            vec![
+                NavRow::new(IconName::Rules, t!("asks-create-rule"))
+                    .on_press(move || {
+                        let mut next = Draft::new_rule();
+                        next.rule.who.any_of = vec![who.clone()];
+                        next.rule.reaches.any_of = vec![reaches.clone()];
+                        let mut draft = store.draft;
+                        draft.set(next);
+                        store.go(Route::RuleEditor);
+                    })
+                    .into_element(),
+            ],
+        )
+        .into_element(),
+        hint(t!("asks-then-mark-done"), p).into_element(),
+    ]
+}
+
+/// What blocks the name, and whom to allow it to and for how long.
+fn domain_ways(
+    ask: &Ask,
+    explained: Option<&DnsExplained>,
+    mut give: State<Give>,
+    p: Palette,
+) -> Vec<Element> {
+    let mut out = Vec::new();
+    if let Some(found) = explained {
+        if found.outcome != DnsOutcome::Blocked {
+            return vec![
+                Banner::new(
+                    Tone::Info,
+                    t!("asks-not-blocked"),
+                    t!("asks-not-blocked-body"),
+                )
+                .into_element(),
+            ];
+        }
+        if let Some(rule) = found.rules.iter().find(|r| r.role == DnsRuleRole::Wins) {
+            out.push(hint(t!("asks-blocked-by", rule = rule_and_list(rule)), p).into_element());
+        }
+    }
+    let name = ask.author.label();
+    let now = *give.read();
+    out.push(section(t!("asks-allow"), p).into_element());
+    let mut choices = RadioGroup::new(t!("asks-allow")).spacing(8.);
+    let length = match now {
+        Give::While(length) => length,
+        _ => For::Week,
+    };
+    let card = |on: bool, title: String, detail: String, next: Give| {
+        SelectCard::new(on, title, detail).on_press(move || give.set(next))
+    };
+    choices = choices
+        .child(card(
+            matches!(now, Give::While(_)),
+            t!("asks-only-for-a-while", name = name),
+            t!("asks-turns-off").to_owned(),
+            Give::While(length),
+        ))
+        .maybe(matches!(now, Give::While(_)), |choices| {
+            choices.child(
+                Segmented::new(
+                    &For::ALL.map(For::label),
+                    For::ALL.iter().position(|l| *l == length).unwrap_or(0),
+                )
+                .on_select(move |i| {
+                    if let Some(length) = For::ALL.get(i) {
+                        give.set(Give::While(*length));
+                    }
+                }),
+            )
+        })
+        .child(card(
+            now == Give::Always,
+            t!("asks-only-always", name = name),
+            t!("asks-until-changed").to_owned(),
+            Give::Always,
+        ));
+    for (i, (id, group)) in ask.filtered_by.iter().enumerate() {
+        let size = match group_target(*id, group, explained) {
+            Target::Group { people, .. } if people > 0 => t!("count-people", count = people),
+            _ => t!("asks-everyone-in-it").to_owned(),
+        };
+        choices = choices.child(card(
+            now == Give::Group(i),
+            t!("asks-whole-group", group = group),
+            size,
+            Give::Group(i),
+        ));
+    }
+    out.push(choices.into_element());
+    out.push(hint(t!("asks-writes-a-rule"), p).into_element());
     out
+}
+
+/// Writes the rule and, when it applied at once, answers the ask: one step
+/// for the administrator.
+fn allow(
+    id: AskId,
+    rule: DnsRuleForm,
+    note: String,
+    backend: &BackendHandle,
+    busy: State<bool>,
+    store: Store,
+) {
+    let answer = backend.clone();
+    let saved = backend.save_dns_rule(None, rule, note);
+    let both: Pending<Submitted> = Box::pin(async move {
+        let submitted = saved.await?;
+        if matches!(submitted, Submitted::Applied { .. }) {
+            answer.answer_ask(id, true, String::new()).await?;
+        }
+        Ok(submitted)
+    });
+    run(busy, both, move |r| match r {
+        Ok(Submitted::Applied { .. }) => answered(store, Ok(()), true),
+        Ok(_) => {
+            store.bump();
+            store.snack(
+                Snack::success("ask", t!("asks-waits-for-approval"))
+                    .action(t!("asks-see"), move || store.go(Route::Requests)),
+            );
+        }
+        Err(e) => answered(store, Err(e), true),
+    });
 }
 
 fn answered(store: Store, result: Result<(), BackendError>, granted: bool) {

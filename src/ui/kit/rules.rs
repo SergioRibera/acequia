@@ -7,7 +7,8 @@ use freya::prelude::*;
 use super::{
     Action, ChipItem, ChipTone, PillTone, Toggle, interactive, line, pill, text, use_interaction,
 };
-use crate::backend::mock::{describe_ports, describe_schedule};
+use crate::backend::clock::describe_schedule;
+use crate::backend::mock::describe_ports;
 use crate::backend::{Effect, PostureCheck, Rule, RuleKind, Target};
 use crate::ui::icons::{Icon, IconName};
 use crate::ui::theme::{Palette, use_look};
@@ -16,7 +17,6 @@ use crate::ui::theme::{Palette, use_look};
 pub enum Tag {
     Allow,
     Block,
-    Dns,
 }
 
 /// `EffectTag`: icon plus word, never colour alone.
@@ -30,12 +30,6 @@ pub fn effect_tag(tag: Tag, p: Palette) -> Rect {
             t!("kit-allows"),
         ),
         Tag::Block => (p.danger, p.on_danger, IconName::Ban, t!("kit-blocks")),
-        Tag::Dns => (
-            p.info_subtle,
-            p.info,
-            IconName::Filter,
-            t!("kit-filters-dns"),
-        ),
     };
     rect()
         .horizontal()
@@ -97,18 +91,10 @@ pub fn subject_line(rule: &Rule, p: Palette) -> Rect {
         14.,
         p.ink_subtle,
     )));
-    if let Some(profile) = &rule.dns_profile {
-        row.child(
-            ChipItem::new(t!("kit-profile", profile = profile))
-                .tone(ChipTone::Info)
-                .icon(IconName::Filter),
-        )
-    } else {
-        for target in &rule.reaches.any_of {
-            row = row.child(target_chip(target, false));
-        }
-        row
+    for target in &rule.reaches.any_of {
+        row = row.child(target_chip(target, false));
     }
+    row
 }
 
 /// How the card is shown.
@@ -182,13 +168,7 @@ impl Component for RuleCard {
         let hovered = *state.hovered.read() && self.on_press.is_some();
         let rule = &self.rule;
         let block = rule.effect == Effect::Block;
-        let tag = if rule.dns_profile.is_some() {
-            Tag::Dns
-        } else if block {
-            Tag::Block
-        } else {
-            Tag::Allow
-        };
+        let tag = if block { Tag::Block } else { Tag::Allow };
         let pending = rule.pending.map(|(_, a)| a);
         let (bg, border, width) = if self.selected {
             (p.surface, p.focus, 1.5)
@@ -242,11 +222,7 @@ impl Component for RuleCard {
                 )
             });
         let ink = if off { p.ink_subtle } else { p.ink };
-        let ports = if rule.dns_profile.is_some() {
-            rule.description.clone()
-        } else {
-            describe_ports(&rule.ports)
-        };
+        let ports = describe_ports(&rule.ports);
         let mut body = rect()
             .width(Size::fill())
             .padding(12.)
@@ -304,7 +280,6 @@ impl Component for RuleCard {
         if let Some(note) = &self.note {
             body = body.child(rect().child(line(note.clone(), 12., 400, p.ink_subtle)));
         } else if !rule.description.is_empty()
-            && rule.dns_profile.is_none()
             && rule.error.is_none()
             && self.mode != CardMode::ReadOnly
         {

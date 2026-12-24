@@ -86,11 +86,6 @@ governance-1-device-with-names-you-chose = { $devices ->
     }
 governance-shares = Shares
 governance-new-share = New share
-governance-dns-filter = DNS filter
-governance-dns-filter-2 = { $group } DNS filter
-governance-always-allowed-domains = Always allowed domains
-governance-if-device-is-in-several-groups = If a device is in several groups
-governance-it-gets-all-of-their-filters = It gets all of their filters combined. A domain allowed in any of its groups wins.
 governance-meets-every-requirement = Meets every requirement
 governance-meets = Meets
 governance-doesn-t-meet = Doesn't meet

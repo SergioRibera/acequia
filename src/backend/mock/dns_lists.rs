@@ -1,30 +1,18 @@
-//! The mock organization's DNS block lists and what each group filters.
-
-use std::collections::BTreeMap;
+//! The mock organization's DNS block lists.
 
 use acequia_core::{BlocklistFormat, LocalId, OrgId};
 
 use super::{MockWorld, World};
 use crate::backend::BackendError;
 use crate::backend::types::{
-    Ago, DNS_LIST_PRESETS, DnsGroup, DnsGroupFilter, DnsGroupRow, DnsList, DnsListId,
-    DnsListProblem, DnsListSource, DnsListSpec, GroupId, PickedText,
+    Ago, DNS_LIST_PRESETS, DnsList, DnsListId, DnsListProblem, DnsListSource, DnsListSpec,
+    PickedText,
 };
 
-/// Domains the group of the boards always lets through.
-const ALLOWED: [&str; 3] = [
-    "cdn.segment.example",
-    "status.vendor.example",
-    "pay.example",
-];
-
-/// The lists, and the filter of each group that has one.
+/// The lists.
 #[derive(Debug)]
 pub(super) struct DnsLists {
     lists: Vec<DnsList>,
-    filters: BTreeMap<u32, DnsGroupFilter>,
-    /// Groups whose lists come from a profile.
-    profiles: BTreeMap<u32, &'static str>,
     next: u8,
 }
 
@@ -47,7 +35,7 @@ fn preset(n: u8, key: &str, name: &str, reason: &str, people: bool, hours: u64) 
         rules: Some(u64::from(preset.rules)),
         changed: Some(Ago(hours * 3_600)),
         problem: None,
-        groups: Vec::new(),
+        used_by: Vec::new(),
     })
 }
 
@@ -91,23 +79,9 @@ impl Default for DnsLists {
             rules: Some(42),
             changed: Some(Ago(6 * 86_400)),
             problem: None,
-            groups: Vec::new(),
+            used_by: Vec::new(),
         });
-        let filter = |ids: &[u8], block_doh| DnsGroupFilter {
-            lists: ids.iter().map(|n| id(*n)).collect(),
-            block_doh,
-        };
-        Self {
-            lists,
-            filters: BTreeMap::from([
-                (10, filter(&[1, 2], true)),
-                (15, filter(&[2, 3], false)),
-                (18, filter(&[2], false)),
-                (19, filter(&[1, 2, 3], true)),
-            ]),
-            profiles: BTreeMap::from([(10, "Estricto")]),
-            next: 5,
-        }
+        Self { lists, next: 5 }
     }
 }
 
@@ -116,22 +90,6 @@ fn gone() -> BackendError {
 }
 
 impl DnsLists {
-    /// The lists with the groups that apply each.
-    pub(super) fn all(&self, name: impl Fn(GroupId) -> String) -> Vec<DnsList> {
-        self.lists
-            .iter()
-            .map(|list| DnsList {
-                groups: self
-                    .filters
-                    .iter()
-                    .filter(|(_, filter)| filter.lists.contains(&list.id))
-                    .map(|(group, _)| (GroupId(*group), name(GroupId(*group))))
-                    .collect(),
-                ..list.clone()
-            })
-            .collect()
-    }
-
     pub(super) fn save(
         &mut self,
         list: Option<DnsListId>,
@@ -177,7 +135,7 @@ impl DnsLists {
                 rules,
                 changed: rules.map(|_| Ago(0)),
                 problem: None,
-                groups: Vec::new(),
+                used_by: Vec::new(),
             });
             self.next += 1;
         }
@@ -185,13 +143,6 @@ impl DnsLists {
     }
 
     pub(super) fn delete(&mut self, list: DnsListId) -> Result<(), BackendError> {
-        if self
-            .filters
-            .values()
-            .any(|filter| filter.lists.contains(&list))
-        {
-            return Err(BackendError::Refused("hay grupos que la usan".into()));
-        }
         let before = self.lists.len();
         self.lists.retain(|other| other.id != list);
         if self.lists.len() == before {
@@ -206,81 +157,33 @@ impl DnsLists {
             found.changed = Some(Ago(0));
         }
     }
-
-    pub(super) fn filter(&mut self, group: GroupId, filter: DnsGroupFilter) {
-        self.profiles.remove(&group.0);
-        self.filters.insert(group.0, filter);
-    }
 }
 
 impl World {
-    fn group_named(&self, group: GroupId) -> String {
-        self.groups
-            .iter()
-            .find(|g| g.id == group)
-            .map_or_else(|| "oficina".into(), |g| g.name.clone())
-    }
-
+    /// The lists, with the rules that name each.
     pub(super) fn dns_lists(&self) -> Vec<DnsList> {
-        self.dns_lists.all(|group| self.group_named(group))
-    }
-
-    /// What each filtered group applies, for the overview.
-    pub(super) fn dns_groups(&self) -> Vec<DnsGroupRow> {
         self.dns_lists
-            .filters
+            .lists
             .iter()
-            .map(|(group, filter)| DnsGroupRow {
-                id: GroupId(*group),
-                name: self.group_named(GroupId(*group)),
-                filter: self.dns_lists.profiles.get(group).map_or_else(
-                    || acequia_i18n::t!("count-lists", count = filter.lists.len()),
-                    |name| (*name).to_owned(),
-                ),
-                allowed: if *group == 10 { 3 } else { 0 },
+            .map(|list| DnsList {
+                used_by: self.rules_of_list(list.id),
+                ..list.clone()
             })
             .collect()
-    }
-
-    pub(super) fn dns_group(&self, group: GroupId) -> DnsGroup {
-        let filter = self
-            .dns_lists
-            .filters
-            .get(&group.0)
-            .cloned()
-            .unwrap_or_default();
-        DnsGroup {
-            group: self.group_named(group),
-            devices: 48,
-            profile: self
-                .dns_lists
-                .profiles
-                .get(&group.0)
-                .map(|name| (*name).to_owned()),
-            allowed: if group == GroupId(10) {
-                ALLOWED.map(str::to_owned).to_vec()
-            } else {
-                Vec::new()
-            },
-            filter,
-            lists: self.dns_lists(),
-        }
     }
 }
 
 impl MockWorld<'_> {
-    /// The lists, with the groups that apply each.
+    /// The lists, with the rules that name each.
     #[must_use]
     pub fn dns_lists(&self) -> Vec<DnsList> {
         self.0.dns_lists()
     }
 
-    /// No lists yet, and nothing filtered.
+    /// No lists yet.
     pub fn dns_lists_empty(&mut self) {
         self.0.dns_lists = DnsLists {
             lists: Vec::new(),
-            filters: BTreeMap::new(),
-            profiles: BTreeMap::new(),
             next: 1,
         };
     }

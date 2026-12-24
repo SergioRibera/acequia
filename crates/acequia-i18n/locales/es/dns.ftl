@@ -52,3 +52,4 @@ dns-history-show-more = Mostrar más
 dns-notice-blocked = { $domain } está bloqueado por tu organización
 dns-notice-list = Lo bloquea la lista { $list }.
 dns-notice-ask = Solicitar desbloqueo
+dns-allowed-for-you = Permitido para vos

@@ -15,12 +15,14 @@ use std::time::Instant;
 mod analytics;
 mod asks;
 mod dns_lists;
+mod dns_rules;
 mod integrations;
 mod scim;
 
 pub(super) use analytics::*;
 pub(super) use asks::*;
 pub(super) use dns_lists::*;
+pub(super) use dns_rules::*;
 pub(super) use integrations::*;
 pub(super) use scim::*;
 
@@ -34,12 +36,12 @@ use super::state::{Context, Directory, Refs, RuleSlot};
 use super::summary;
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
-    self as app, AdminOverview, ChangeRequest, DevicePosture, DnsAdmin, DnsProfile, ExitApproval,
-    ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite, InviteFor,
-    InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page, PickScope, PolicyVersion,
-    PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember,
-    RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share,
-    StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
+    self as app, AdminOverview, ChangeRequest, DevicePosture, ExitApproval, ExitNodeAdmin,
+    Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite, InviteFor, InviteState,
+    InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page, PickScope, PolicyVersion, PostureCheck,
+    PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary,
+    Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share, StaleInfo,
+    Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
 };
 use crate::backend::{BackendError, IdentitySettings, Pending, Provider};
 
@@ -923,7 +925,6 @@ fn group_summary(n: &mut Names<'_>, group: &core::GroupView, rules: u32) -> Grou
         people: n.dir.people_in(group.id),
         devices: group.devices,
         rules,
-        dns_profile: None,
         owner_only: group.owner_only,
     }
 }
@@ -1691,6 +1692,10 @@ async fn app_change(
         | core::Change::DnsListUpdate { .. }
         | core::Change::DnsListDelete { .. }
         | core::Change::DnsGroupLists { .. }
+        | core::Change::DnsRuleCreate(_)
+        | core::Change::DnsRuleUpdate { .. }
+        | core::Change::DnsRuleDelete { .. }
+        | core::Change::DnsRuleEnable { .. }
         | core::Change::ExitNodeApprove { .. }
         | core::Change::ShareCreate(_)
         | core::Change::ShareUpdate { .. }
@@ -2182,91 +2187,6 @@ pub(super) fn shares(admin: &Admin) -> Pending<Vec<Share>> {
                 .collect()
         })
         .await)
-    })
-}
-
-pub(super) fn dns_profiles(admin: &Admin) -> Pending<DnsAdmin> {
-    admin.run(async |a| {
-        a.directory().await?;
-        let AdminReply::DnsProfiles(profiles) = a.call(AdminCall::DnsProfiles).await? else {
-            return Err(unexpected());
-        };
-        // Groups that filter something: as many as someone configured.
-        let mut views: Vec<core::DnsGroupView> = Vec::new();
-        loop {
-            let skip = u32::try_from(views.len()).unwrap_or(u32::MAX);
-            let AdminReply::DnsGroups(found) = a.call(AdminCall::DnsGroups { skip }).await? else {
-                return Err(unexpected());
-            };
-            let full = found.len() >= PAGE_MAX;
-            views.extend(found);
-            if !full {
-                break;
-            }
-        }
-        let mut assigned: HashMap<acequia_core::DnsProfileId, Vec<acequia_core::GroupId>> =
-            HashMap::new();
-        let mut allowed = 0u32;
-        let mut filters = Vec::new();
-        for view in views {
-            let domains = u32::try_from(view.allowed_domains.len()).unwrap_or(u32::MAX);
-            allowed = allowed.saturating_add(domains);
-            let profile = view.profile.and_then(|id| {
-                profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.profile.name.clone())
-            });
-            if let Some(profile) = view.profile {
-                assigned.entry(profile).or_default().push(view.group);
-            }
-            filters.push((view.group, group_filter(profile, view.lists.len()), domains));
-        }
-        Ok(a.names(None, |n| DnsAdmin {
-            profiles: profiles
-                .iter()
-                .map(|profile| DnsProfile {
-                    name: profile.profile.name.clone(),
-                    summary: profile
-                        .profile
-                        .lists
-                        .iter()
-                        .map(|l| core::dns_list_name(&l.url))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    groups: assigned
-                        .get(&profile.id)
-                        .map(|groups| {
-                            groups
-                                .iter()
-                                .map(|g| (n.ids.group(*g), n.dir.group_name(*g)))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                })
-                .collect(),
-            groups: filters
-                .iter()
-                .map(|(group, filter, allowed)| app::DnsGroupRow {
-                    id: n.ids.group(*group),
-                    name: n.dir.group_name(*group),
-                    filter: filter.clone(),
-                    allowed: *allowed,
-                })
-                .collect(),
-            allowed_domains: allowed,
-            unblock_requests: None,
-            enforced: None,
-        })
-        .await)
-    })
-}
-
-/// What filters a group's DNS: its profile, else its own lists.
-fn group_filter(profile: Option<String>, lists: usize) -> String {
-    profile.unwrap_or_else(|| match lists {
-        0 => t!("backend-no-filter").to_owned(),
-        n => t!("count-lists", count = u64::try_from(n).unwrap_or(u64::MAX)),
     })
 }
 

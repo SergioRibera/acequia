@@ -338,6 +338,7 @@ impl Component for Root {
                 updates: State::create(None),
                 unblock: State::create(None),
                 integrations: screens::integrations::Drafts::create(),
+                dns: screens::dns_rules::Drafts::create(),
             }
         });
         // Every change of the app's own settings is written at once, so

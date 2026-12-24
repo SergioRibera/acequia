@@ -7,12 +7,15 @@ use freya::prelude::*;
 use super::asks::{AskSheet, use_my_asks, waiting};
 use super::network::root_header;
 use super::{loaded, page};
-use crate::backend::{Ask, AskSubject, BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature};
+use crate::backend::clock::{Clock, capitalized};
+use crate::backend::{
+    AllowedName, Ask, AskSubject, BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature,
+};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Action, Banner, Btn, ConfirmDialog, EmptyState, NavRow, SearchField, Snack, StackHeader,
-    Toggle, Tone, Trailing, card, hint, interactive, line, meta, rows, section, sentence,
-    use_interaction,
+    Action, Banner, Btn, ConfirmDialog, EmptyState, NavRow, ResultEnd, ResultRow, SearchField,
+    Snack, StackHeader, TileTone, Toggle, Tone, Trailing, card, hint, interactive, line, meta,
+    rows, section, sentence, use_interaction,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Store, detach, run, use_backend, use_live_load, use_store};
@@ -271,6 +274,7 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
         return out;
     };
     out.extend(recent(history, ctx));
+    out.extend(allowed(&info.allowed, &ctx.backend.clock(), p));
     out.extend(history_settings(history, ctx));
     out
 }
@@ -295,7 +299,7 @@ fn recent(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
     let mut items: Vec<Element> = history
         .names
         .iter()
-        .map(|name| blocked_row(name, unblock))
+        .map(|name| blocked_row(name, unblock, &ctx.backend.clock()))
         .collect();
     let store = ctx.store;
     items.push(
@@ -317,6 +321,42 @@ fn recent(history: &DnsHistory, ctx: &Ctx<'_>) -> Vec<Element> {
         )
         .into_element(),
     ]
+}
+
+/// What the organization's rules let this person through to.
+fn allowed(names: &[AllowedName], clock: &Clock, p: Palette) -> Option<Element> {
+    if names.is_empty() {
+        return None;
+    }
+    let items = names
+        .iter()
+        .map(|allowed| {
+            let until = allowed.until.map_or_else(
+                || t!("dns-rules-no-end").to_owned(),
+                |until| capitalized(&clock.until(until)),
+            );
+            ResultRow::new(
+                if allowed.is_list {
+                    IconName::Filter
+                } else {
+                    IconName::Globe
+                },
+                allowed.name.clone(),
+                until,
+            )
+            .tone(TileTone::Success)
+            .end(ResultEnd::Nothing)
+            .into_element()
+        })
+        .collect();
+    Some(
+        rect()
+            .width(Size::fill())
+            .spacing(8.)
+            .child(section(t!("dns-allowed-for-you"), p))
+            .child(rows(p, items))
+            .into_element(),
+    )
 }
 
 /// "Guardar lo bloqueado", "Borrar historial" and the privacy note.
@@ -404,19 +444,21 @@ fn clear_dialog(
 }
 
 /// One blocked name; offers to ask for it where someone can be asked.
-fn blocked_row(name: &BlockedDomain, unblock: Unblock<'_>) -> Element {
+fn blocked_row(name: &BlockedDomain, unblock: Unblock<'_>, clock: &Clock) -> Element {
     let subject = AskSubject::Domain(name.domain.clone());
     let asked = waiting(unblock.mine, &subject);
     BlockedRow {
         domain: name.domain.clone(),
-        detail: if asked {
-            sentence(&[t!("asks-already").to_owned(), blocked_by(&name.blocked_by)])
-        } else {
-            sentence(&[
-                t!("dns-history-times", n = name.count),
-                blocked_by(&name.blocked_by),
-            ])
-        },
+        detail: sentence(&[
+            if asked {
+                t!("asks-already").to_owned()
+            } else {
+                t!("dns-history-times", n = name.count)
+            },
+            blocked_by(&name.blocked_by),
+            name.until
+                .map_or_else(String::new, |until| clock.until(until)),
+        ]),
         when: name.when.to_string(),
         reason: name.reason.clone(),
         action: unblock
@@ -494,7 +536,7 @@ impl Component for DnsHistoryScreen {
                 let items = matches
                     .into_iter()
                     .take(limit)
-                    .map(|name| blocked_row(name, unblock))
+                    .map(|name| blocked_row(name, unblock, &backend.clock()))
                     .collect();
                 out.push(rows(p, items).into_element());
                 out.push(

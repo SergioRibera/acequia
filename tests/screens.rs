@@ -16,6 +16,8 @@ mod background;
 mod common;
 #[path = "screens/dns_lists.rs"]
 mod dns_lists;
+#[path = "screens/dns_rules.rs"]
+mod dns_rules;
 #[path = "screens/integrations.rs"]
 mod integrations;
 #[path = "screens/networks.rs"]
@@ -65,6 +67,17 @@ fn phone(mut o: Opts) -> Opts {
 fn dark(mut o: Opts) -> Opts {
     o.dark = true;
     o
+}
+
+/// Every board as a tray, and as a phone in the dark.
+fn both(name: &str, o: &Opts, setup: impl Fn(&MockBackend) + Copy, expect: &[&str]) {
+    shoot(name, o.clone(), setup, expect);
+    shoot(
+        &format!("{name}-telefono"),
+        dark(phone(o.clone())),
+        setup,
+        expect,
+    );
 }
 
 fn shoot(name: &str, o: Opts, setup: impl Fn(&MockBackend), expect: &[&str]) -> Harness {
@@ -553,7 +566,7 @@ fn admin_home_and_directory() {
         "A12-grupo",
         admin(Route::Group(GroupId(10))),
         |_| {},
-        &["Reglas que lo usan", "Perfil DNS", "Eliminar grupo"],
+        &["Reglas que lo usan", "Filtro DNS", "Eliminar grupo"],
     );
     let mut h = Harness::new(admin(Route::Groups));
     h.click_header_action();
@@ -589,10 +602,10 @@ fn admin_home_and_directory() {
         admin(Route::DnsAdmin),
         |_| {},
         &[
-            "LISTAS DE BLOQUEO",
-            "Redes sociales",
-            "Estricto",
-            "Filtrar otro grupo",
+            "Redes en horario",
+            "Activa ahora, hasta las 18:00",
+            "Listas de bloqueo",
+            "¿Por qué se bloquea?",
         ],
     );
     shoot(
@@ -704,7 +717,7 @@ fn rules_pickers() {
     h.shot("P06-selector-puertos");
     let mut h = Harness::new(start(Route::PickSchedule));
     h.click("Solo en horario");
-    assert!(h.has("Activa ahora"));
+    assert!(h.has("Activa ahora, hasta las 20:00"), "{:?}", h.texts());
     h.shot("P07-selector-horario");
     let mut h = Harness::new(start(Route::PickPosture));
     h.click("Sistema al día");
@@ -878,16 +891,6 @@ fn rules_governance() {
             "Ofrecemos",
             "cliente.example",
             "Pendiente: nuevo compartido",
-        ],
-    );
-    shoot(
-        "P26-filtro-dns-grupo",
-        admin(Route::DnsGroup(GroupId(10))),
-        |_| {},
-        &[
-            "Usa el perfil Estricto",
-            "Amenazas",
-            "Bloquear DNS cifrado público",
         ],
     );
     shoot(

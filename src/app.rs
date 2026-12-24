@@ -173,7 +173,8 @@ impl App {
     /// (BCP-47 tags, most preferred first), and a thread per stream that
     /// hands every later change to `send` until it returns `false`.
     /// Runtimes whose native side predates the languages stream publish
-    /// only the locale, which then stands in for them.
+    /// only the locale, which then stands in for them. The system's time
+    /// zone comes from the same place and is followed here too.
     pub fn system_languages<F>(&self, send: F) -> Vec<String>
     where
         F: Fn(Vec<String>) -> bool + Send + Clone + 'static,
@@ -194,6 +195,15 @@ impl App {
 
         let Ok(client) = SystemInfoClient::from_runtime(&self.runtime) else {
             return Vec::new();
+        };
+        if let Ok(Some(zone)) = client.current_timezone() {
+            crate::backend::clock::set_device_zone(&zone.id);
+        }
+        let zones = client.timezone_stream();
+        let follow_zone = move || {
+            while let Ok(zone) = zones.recv() {
+                crate::backend::clock::set_device_zone(&zone.id);
+            }
         };
         let now = read(&client);
         let languages = client.languages_stream();
@@ -221,9 +231,10 @@ impl App {
                 Box::new(feed) as Box<dyn FnOnce() + Send>,
             ),
             ("acequia-locale", Box::new(fallback)),
+            ("acequia-time-zone", Box::new(follow_zone)),
         ] {
             if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(run) {
-                log::warn!("the system language is not followed: {error}");
+                log::warn!("the system language or time zone is not followed: {error}");
             }
         }
         now

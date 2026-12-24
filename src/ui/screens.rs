@@ -7,6 +7,7 @@ pub mod background;
 pub mod disclosure;
 pub mod dns;
 pub mod dns_lists;
+pub mod dns_rules;
 pub mod ended;
 pub mod integrations;
 pub mod invites;
@@ -137,7 +138,15 @@ pub fn screen(route: &Route) -> Element {
         }
         .into_element(),
         Route::PickPorts => rules::PortsScreen.into_element(),
-        Route::PickSchedule => rules::ScheduleScreen.into_element(),
+        Route::PickSchedule => rules::ScheduleScreen {
+            of: rules::ScheduleOf::Access,
+        }
+        .into_element(),
+        Route::PickDnsSchedule => rules::ScheduleScreen {
+            of: rules::ScheduleOf::Dns,
+        }
+        .into_element(),
+        Route::PickZone(of) => rules::ZoneScreen { of }.into_element(),
         Route::PickPosture => rules::PostureScreen.into_element(),
         Route::Review => rules::ReviewScreen.into_element(),
         Route::Requests => rules::RequestsScreen.into_element(),
@@ -149,11 +158,24 @@ pub fn screen(route: &Route) -> Element {
         Route::Role(role) => rules::RoleScreen { role }.into_element(),
         Route::ExitNodes => rules::ExitNodesScreen.into_element(),
         Route::Shares => rules::SharesScreen.into_element(),
-        Route::DnsAdmin => dns_lists::DnsAdminScreen.into_element(),
+        Route::DnsAdmin => dns_rules::DnsAdminScreen.into_element(),
+        Route::DnsRule => dns_rules::DnsRuleScreen.into_element(),
+        Route::PickDnsWho { except } => rules::PickTargetScreen {
+            scope: rules::PickFor::Dns { except },
+        }
+        .into_element(),
+        Route::PickDnsPerson => rules::PickTargetScreen {
+            scope: rules::PickFor::DnsPerson,
+        }
+        .into_element(),
+        Route::PickDnsLists => dns_rules::DnsRuleListsScreen.into_element(),
+        Route::PickDnsNames => dns_rules::DnsRuleNamesScreen.into_element(),
+        Route::PickDnsUntil => dns_rules::DnsRuleUntilScreen.into_element(),
+        Route::DnsExplain => dns_rules::DnsExplainScreen.into_element(),
+        Route::DnsLists => dns_lists::DnsListsScreen.into_element(),
         Route::AddDnsList => dns_lists::AddDnsListScreen.into_element(),
         Route::DnsList(id) => dns_lists::DnsListScreen { id }.into_element(),
         Route::DnsListForm(start) => dns_lists::DnsListFormScreen { start }.into_element(),
-        Route::PickDnsGroup => dns_lists::PickDnsGroupScreen.into_element(),
         Route::Analytics => analytics::AnalyticsScreen.into_element(),
         Route::AnalyticsDns => analytics::AnalyticsDnsScreen.into_element(),
         Route::AnalyticsDomains => analytics::AnalyticsDomainsScreen.into_element(),
@@ -173,7 +195,6 @@ pub fn screen(route: &Route) -> Element {
         Route::AnalyticsEnrollment => analytics::AnalyticsEnrollmentScreen.into_element(),
         Route::AnalyticsAdministration => analytics::AnalyticsAdministrationScreen.into_element(),
         Route::AnalyticsIntegrations => analytics::AnalyticsIntegrationsScreen.into_element(),
-        Route::DnsGroup(id) => dns_lists::DnsGroupScreen { id }.into_element(),
         Route::DevicePosture(id) => rules::DevicePostureScreen { id }.into_element(),
         Route::AdvancedRule(id) => rules::AdvancedRuleScreen { id }.into_element(),
     }

@@ -112,6 +112,8 @@ pub enum Route {
     PickReaches,
     PickPorts,
     PickSchedule,
+    /// The time zone of a schedule.
+    PickZone(crate::ui::screens::rules::ScheduleOf),
     PickPosture,
     Review,
     Requests,
@@ -127,13 +129,23 @@ pub enum Route {
     ExitNodes,
     Shares,
     DnsAdmin,
-    DnsGroup(GroupId),
+    /// The DNS rule being written.
+    DnsRule,
+    PickDnsWho {
+        except: bool,
+    },
+    PickDnsLists,
+    PickDnsNames,
+    PickDnsSchedule,
+    PickDnsUntil,
+    /// "¿Por qué se bloquea?" and whom it asks about.
+    DnsExplain,
+    PickDnsPerson,
+    DnsLists,
     /// The public lists, an address or a file.
     AddDnsList,
     DnsList(crate::backend::DnsListId),
     DnsListForm(crate::ui::screens::dns_lists::ListStart),
-    /// A group to filter that filters nothing yet.
-    PickDnsGroup,
     DevicePosture(DeviceId),
     AdvancedRule(RuleId),
     Infrastructure,
@@ -249,6 +261,7 @@ impl Route {
                 | Self::PickReaches
                 | Self::PickPorts
                 | Self::PickSchedule
+                | Self::PickZone(_)
                 | Self::PickPosture
                 | Self::Review
                 | Self::Request(_)
@@ -274,7 +287,13 @@ impl Route {
                 | Self::SecretShown(_)
                 | Self::WebhookForm
                 | Self::DnsListForm(_)
-                | Self::DnsGroup(_)
+                | Self::DnsRule
+                | Self::PickDnsWho { .. }
+                | Self::PickDnsLists
+                | Self::PickDnsNames
+                | Self::PickDnsSchedule
+                | Self::PickDnsUntil
+                | Self::PickDnsPerson
                 | Self::PickWebhookEvents
                 | Self::ScimProvider
                 | Self::ScimLeave(_)

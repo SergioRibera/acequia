@@ -4,6 +4,7 @@ use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::super::page;
+use crate::backend::clock::{Clock, zones};
 use crate::backend::mock::describe_ports;
 use crate::backend::{
     PickScope, PortRange, PostureCheck, Protocol, Schedule, SearchHit, Target, TargetKind,
@@ -12,16 +13,124 @@ use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Btn, ChipItem, ChipTone, DayToggle, EmptyState, FieldMessage, ResultEnd, ResultRow,
     SearchField, Segmented, StackHeader, TextField, TileTone, ValueField, action_bar, caps, card,
-    hint, lead, line, loading, rows, stat_row, text,
+    hint, keyed, lead, line, loading, rows, stat_row, text,
 };
-use crate::ui::store::{use_backend, use_store};
+use crate::ui::nav::Route;
+use crate::ui::store::{Store, use_backend, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Which selector a picker fills.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PickFor {
-    Who { except: bool },
+    Who {
+        except: bool,
+    },
     Reaches,
+    /// Whom a DNS rule is for.
+    Dns {
+        except: bool,
+    },
+    /// One person or device, for "¿Por qué se bloquea?".
+    DnsPerson,
+}
+
+impl PickFor {
+    fn chosen(self, store: Store) -> Vec<Target> {
+        match self {
+            Self::Who { except: false } => store.draft.read().rule.who.any_of.clone(),
+            Self::Who { except: true } => store.draft.read().rule.who.except.clone(),
+            Self::Reaches => store.draft.read().rule.reaches.any_of.clone(),
+            Self::Dns { except: false } => store.dns.rule.read().rule.who.any_of.clone(),
+            Self::Dns { except: true } => store.dns.rule.read().rule.who.except.clone(),
+            Self::DnsPerson => store.dns.about.read().iter().cloned().collect(),
+        }
+    }
+
+    fn choose(self, store: Store, target: &Target) {
+        let flip = |list: &mut Vec<Target>| {
+            if let Some(pos) = list.iter().position(|t| same(t, target)) {
+                list.remove(pos);
+            } else {
+                list.push(target.clone());
+            }
+        };
+        let (mut access, mut dns, mut about) = (store.draft, store.dns.rule, store.dns.about);
+        match self {
+            Self::Who { except: false } => flip(&mut access.write().rule.who.any_of),
+            Self::Who { except: true } => flip(&mut access.write().rule.who.except),
+            Self::Reaches => {
+                let mut access = access.write();
+                flip(&mut access.rule.reaches.any_of);
+                if matches!(target, Target::Internet { .. }) {
+                    access.rule.ports.clear();
+                }
+            }
+            Self::Dns { except: false } => flip(&mut dns.write().rule.who.any_of),
+            Self::Dns { except: true } => flip(&mut dns.write().rule.who.except),
+            Self::DnsPerson => {
+                about.set(Some(target.clone()));
+                store.back();
+            }
+        }
+    }
+
+    /// What it can choose among.
+    const fn offers(self, target: &Target) -> bool {
+        match self {
+            Self::Who { .. } | Self::Reaches => true,
+            Self::Dns { except: false } => !matches!(target, Target::OwnDevices),
+            // Leaving everyone out would leave a rule for nobody.
+            Self::Dns { except: true } => {
+                !matches!(target, Target::OwnDevices | Target::Org { .. })
+            }
+            Self::DnsPerson => matches!(target, Target::User { .. } | Target::Device { .. }),
+        }
+    }
+}
+
+/// Which rule's schedule a screen edits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScheduleOf {
+    Access,
+    Dns,
+}
+
+impl ScheduleOf {
+    fn read(self, store: Store) -> Option<Schedule> {
+        match self {
+            Self::Access => store.draft.read().rule.schedule.clone(),
+            Self::Dns => store.dns.rule.read().rule.schedule.clone(),
+        }
+    }
+
+    fn change(self, store: Store, change: impl FnOnce(&mut Option<Schedule>)) {
+        match self {
+            Self::Access => {
+                let mut draft = store.draft;
+                change(&mut draft.write().rule.schedule);
+            }
+            Self::Dns => {
+                let mut draft = store.dns.rule;
+                change(&mut draft.write().rule.schedule);
+            }
+        }
+    }
+}
+
+/// Whether `schedule` is open now, and until when, on its own clock;
+/// `None` while it is incomplete.
+#[must_use]
+pub fn opening_text(schedule: &Schedule, clock: &Clock) -> Option<(bool, String)> {
+    let opening = clock.opening(schedule)?;
+    let there = clock.in_zone(&schedule.zone);
+    Some((
+        opening.open,
+        if opening.open {
+            t!("moment-active", until = there.until(opening.changes_at))
+        } else {
+            t!("moment-starts", moment = there.moment(opening.changes_at))
+        },
+    ))
 }
 
 const fn hit_icon(target: &Target) -> (IconName, TileTone) {
@@ -51,7 +160,6 @@ impl Component for PickTargetScreen {
         let p = use_look().palette;
         let store = use_store();
         let backend = use_backend();
-        let mut draft = store.draft;
         let query = use_state(String::new);
         let mut kind = use_state(|| TargetKind::All);
         let results = use_state(|| None::<crate::backend::SearchResults>);
@@ -65,37 +173,15 @@ impl Component for PickTargetScreen {
             let future = backend.directory_search(query.read().clone(), *kind.read(), api_scope);
             let mut results = results;
             crate::ui::store::detach(async move {
-                if let Ok(r) = future.await {
+                if let Ok(mut r) = future.await {
+                    r.hits.retain(|hit| scope.offers(&hit.target));
+                    r.shortcuts.retain(|hit| scope.offers(&hit.target));
                     results.set(Some(r));
                 }
             });
         });
-        let chosen: Vec<Target> = {
-            let d = draft.read();
-            match scope {
-                PickFor::Who { except: false } => d.rule.who.any_of.clone(),
-                PickFor::Who { except: true } => d.rule.who.except.clone(),
-                PickFor::Reaches => d.rule.reaches.any_of.clone(),
-            }
-        };
-        let toggle = move |target: Target| {
-            move || {
-                let mut d = draft.write();
-                let list = match scope {
-                    PickFor::Who { except: false } => &mut d.rule.who.any_of,
-                    PickFor::Who { except: true } => &mut d.rule.who.except,
-                    PickFor::Reaches => &mut d.rule.reaches.any_of,
-                };
-                if let Some(pos) = list.iter().position(|t| same(t, &target)) {
-                    list.remove(pos);
-                } else {
-                    list.push(target.clone());
-                }
-                if matches!(target, Target::Internet { .. }) {
-                    d.rule.ports.clear();
-                }
-            }
-        };
+        let chosen = scope.chosen(store);
+        let toggle = move |target: Target| move || scope.choose(store, &target);
         let row = |hit: &SearchHit, dimmed: bool| -> Element {
             let (icon, tone) = hit_icon(&hit.target);
             let selected = chosen.iter().any(|t| same(t, &hit.target));
@@ -137,7 +223,10 @@ impl Component for PickTargetScreen {
                 (TargetKind::Groups, t!("pickers-groups")),
                 (TargetKind::People, t!("pickers-people")),
                 (TargetKind::Devices, t!("pickers-devices")),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(k, _)| scope != PickFor::DnsPerson || *k != TargetKind::Groups)
+            {
                 chips = chips.child(
                     ChipItem::new(label)
                         .tone(if current == k {
@@ -210,7 +299,7 @@ impl Component for PickTargetScreen {
                         )
                         .into_element(),
                     );
-                    if scope != PickFor::Reaches {
+                    if scope != PickFor::Reaches && !r.shortcuts.is_empty() {
                         body.push(caps(t!("pickers-shortcuts"), p).into_element());
                         body.push(
                             rows(p, r.shortcuts.iter().map(|h| row(h, false)).collect())
@@ -222,7 +311,9 @@ impl Component for PickTargetScreen {
         }
         let title = match scope {
             PickFor::Who { except: false } => t!("pickers-who"),
-            PickFor::Who { except: true } => t!("pickers-except"),
+            PickFor::Dns { except: false } => t!("dns-rules-who"),
+            PickFor::DnsPerson => t!("dns-rules-person-or-device"),
+            PickFor::Who { except: true } | PickFor::Dns { except: true } => t!("pickers-except"),
             PickFor::Reaches => t!("pickers-can-reach"),
         };
         let n = chosen.len();
@@ -239,7 +330,8 @@ impl Component for PickTargetScreen {
         page(
             StackHeader::new(title, store.back_action()),
             body,
-            Some(bar.into_element()),
+            // Choosing the person already goes back.
+            (scope != PickFor::DnsPerson).then(|| bar.into_element()),
         )
     }
 }
@@ -451,14 +543,9 @@ fn week_days() -> [(&'static str, &'static str); 7] {
         (t!("pickers-su"), t!("pickers-sunday")),
     ]
 }
-const ZONES: [&str; 4] = [
-    "Buenos Aires (UTC-3)",
-    "Madrid (UTC+1)",
-    "Nueva York (UTC-5)",
-    "UTC",
-];
 
-fn parse_time(s: &str) -> Option<(u8, u8)> {
+/// "HH:MM".
+pub(in crate::ui::screens) fn parse_time(s: &str) -> Option<(u8, u8)> {
     let (h, m) = s.trim().split_once(':')?;
     let h: u8 = h.parse().ok()?;
     let m: u8 = m.parse().ok()?;
@@ -467,14 +554,17 @@ fn parse_time(s: &str) -> Option<(u8, u8)> {
 
 /// P07 Cuándo.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct ScheduleScreen;
+pub struct ScheduleScreen {
+    pub of: ScheduleOf,
+}
 
 impl Component for ScheduleScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let mut draft = store.draft;
-        let schedule = draft.read().rule.schedule.clone();
+        let clock = use_backend().clock();
+        let of = self.of;
+        let schedule = of.read(store);
         let from = use_state(|| {
             schedule.as_ref().map_or_else(
                 || "08:00".into(),
@@ -489,25 +579,29 @@ impl Component for ScheduleScreen {
         });
         use_side_effect(move || {
             let (f, t) = (parse_time(&from.read()), parse_time(&to.read()));
-            if let (Some(f), Some(t)) = (f, t)
-                && let Some(s) = draft.write().rule.schedule.as_mut()
-            {
-                s.from = f;
-                s.to = t;
+            if let (Some(f), Some(t)) = (f, t) {
+                of.change(store, |schedule| {
+                    if let Some(s) = schedule {
+                        s.from = f;
+                        s.to = t;
+                    }
+                });
             }
         });
+        let zone = clock.zone().to_owned();
         let mut body = vec![
             Segmented::new(
                 &[t!("pickers-always"), t!("pickers-only-on-schedule")],
                 usize::from(schedule.is_some()),
             )
             .on_select(move |i| {
-                draft.write().rule.schedule = (i == 1).then(|| Schedule {
+                let started = (i == 1).then(|| Schedule {
                     days: [true, true, true, true, true, false, false],
-                    from: (8, 0),
-                    to: (20, 0),
-                    zone: ZONES[0].into(),
+                    from: parse_time(&from.peek()).unwrap_or((8, 0)),
+                    to: parse_time(&to.peek()).unwrap_or((20, 0)),
+                    zone: zone.clone(),
                 });
+                of.change(store, |schedule| *schedule = started);
             })
             .into_element(),
         ];
@@ -521,9 +615,11 @@ impl Component for ScheduleScreen {
                 .a11y_role(AccessibilityRole::Group);
             for (i, (short, full)) in week_days().iter().enumerate() {
                 days = days.child(DayToggle::new(short, full, s.days[i], move || {
-                    if let Some(s) = draft.write().rule.schedule.as_mut() {
-                        s.days[i] = !s.days[i];
-                    }
+                    of.change(store, |schedule| {
+                        if let Some(s) = schedule {
+                            s.days[i] = !s.days[i];
+                        }
+                    });
                 }));
             }
             body.push(days.into_element());
@@ -562,27 +658,18 @@ impl Component for ScheduleScreen {
             if s.to < s.from {
                 body.push(hint(t!("pickers-ends-next-day"), p).into_element());
             }
-            let zone = s.zone.clone();
             body.push(
                 ValueField {
                     label: t!("pickers-time-zone").into(),
                     icon: IconName::Globe,
-                    value: zone.clone(),
-                    helper: Some(t!("pickers-organization-s-by-default-schedule-doesn").into()),
+                    value: zone_name(&s.zone),
+                    helper: Some(t!("pickers-zone-of-the-schedule").into()),
                     helper_color: None,
-                    on_press: Action::new(move || {
-                        let next = ZONES
-                            .iter()
-                            .position(|z| *z == zone)
-                            .map_or(0, |i| (i + 1) % ZONES.len());
-                        if let Some(s) = draft.write().rule.schedule.as_mut() {
-                            s.zone = ZONES[next].into();
-                        }
-                    }),
+                    on_press: Action::new(move || store.go(Route::PickZone(of))),
                 }
                 .into_element(),
             );
-            body.push(active_now(&s, p).into_element());
+            body.extend(active_now(&s, of, &clock, p));
         }
         let bar = action_bar(
             None,
@@ -602,39 +689,149 @@ impl Component for ScheduleScreen {
     }
 }
 
-fn active_now(s: &Schedule, p: Palette) -> Rect {
-    card(p)
-        .padding(12.)
-        .spacing(6.)
-        .child(
-            rect()
-                .horizontal()
-                .cross_align(Alignment::center())
-                .spacing(6.)
-                .child(
-                    rect()
-                        .width(Size::px(8.))
-                        .height(Size::px(8.))
-                        .corner_radius(4.)
-                        .background(p.status_connected),
-                )
-                .child(line(t!("pickers-active-now"), 12., 600, p.success)),
-        )
-        .child(
-            text(
-                t!(
-                    "pickers-ends-today-at-and-comes-back",
-                    value = s.to.0,
-                    value2 = format!("{:02}", s.to.1),
-                    value3 = s.from.0,
-                    value4 = format!("{:02}", s.from.1)
-                ),
-                13.,
-                400,
-                p.ink,
+/// A zone as people read it.
+fn zone_name(zone: &str) -> String {
+    zone.replace('_', " ")
+}
+
+/// Whether the schedule is open now, when that changes and what happens to
+/// what is open then.
+fn active_now(s: &Schedule, of: ScheduleOf, clock: &Clock, p: Palette) -> Option<Element> {
+    let (open, words) = opening_text(s, clock)?;
+    let color = if open { p.success } else { p.ink_muted };
+    Some(
+        card(p)
+            .padding(12.)
+            .spacing(6.)
+            .child(
+                rect()
+                    .horizontal()
+                    .content(Content::flex())
+                    .cross_align(Alignment::center())
+                    .spacing(6.)
+                    .width(Size::fill())
+                    .child(
+                        rect()
+                            .width(Size::px(8.))
+                            .height(Size::px(8.))
+                            .corner_radius(4.)
+                            .background(if open {
+                                p.status_connected
+                            } else {
+                                p.ink_subtle
+                            }),
+                    )
+                    .child(text(words, 12., 600, color).width(Size::flex(1.))),
             )
-            .width(Size::fill()),
+            .child(
+                text(
+                    match of {
+                        ScheduleOf::Access => t!("pickers-open-connections-are-cut"),
+                        ScheduleOf::Dns => t!("dns-rules-open-pages-go-on"),
+                    },
+                    13.,
+                    400,
+                    p.ink,
+                )
+                .width(Size::fill()),
+            )
+            .into_element(),
+    )
+}
+
+/// The zone of a schedule, searched by name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ZoneScreen {
+    pub of: ScheduleOf,
+}
+
+impl Component for ZoneScreen {
+    fn render(&self) -> impl IntoElement {
+        const SHOWN: usize = 30;
+        let p = use_look().palette;
+        let store = use_store();
+        let clock = use_backend().clock();
+        let of = self.of;
+        let query = use_state(String::new);
+        let all = use_state(zones);
+        let current = of.read(store).map(|s| s.zone);
+        let wanted = query.read().trim().to_lowercase().replace(' ', "_");
+        let all = all.read();
+        let mut found: Vec<&String> = all
+            .iter()
+            .filter(|zone| zone.to_lowercase().contains(&wanted))
+            .collect();
+        // The likely ones first: the chosen, this device's and UTC.
+        found.sort_by_key(|zone| {
+            (
+                current.as_ref() != Some(*zone),
+                zone.as_str() != clock.zone(),
+                zone.as_str() != "UTC",
+            )
+        });
+        let total = found.len();
+        let mut body = vec![
+            SearchField::new(query, t!("pickers-search-zone"))
+                .auto_focus()
+                .into_element(),
+        ];
+        if found.is_empty() {
+            body.push(
+                EmptyState::new(
+                    IconName::Search,
+                    t!("pickers-nothing-matches", read = query.read()),
+                    t!("pickers-try-a-city"),
+                )
+                .into_element(),
+            );
+        } else {
+            let items = found
+                .into_iter()
+                .take(SHOWN)
+                .map(|zone| {
+                    let chosen = zone.clone();
+                    let (_, time) = clock.in_zone(zone).written(clock.now());
+                    keyed(
+                        zone.clone(),
+                        ResultRow::new(
+                            IconName::Globe,
+                            zone_name(zone),
+                            t!("pickers-time-there", time = time),
+                        )
+                        .selected(current.as_ref() == Some(zone))
+                        .end(ResultEnd::Check(current.as_ref() == Some(zone)))
+                        .on_press(move || {
+                            of.change(store, |schedule| {
+                                if let Some(s) = schedule {
+                                    s.zone.clone_from(&chosen);
+                                }
+                            });
+                            store.back();
+                        }),
+                    )
+                })
+                .collect();
+            body.push(rows(p, items).into_element());
+            if total > SHOWN {
+                body.push(
+                    hint(
+                        t!(
+                            "pickers-of-results-keep-typing-to-narrow",
+                            count = SHOWN,
+                            total = total
+                        ),
+                        p,
+                    )
+                    .into_element(),
+                );
+            }
+        }
+        page(
+            StackHeader::new(t!("pickers-time-zone"), store.back_action()),
+            body,
+            None,
         )
+    }
 }
 
 /// P08 Requisitos del dispositivo.

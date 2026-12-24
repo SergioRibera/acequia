@@ -6,11 +6,11 @@ use std::sync::Arc;
 use acequia_core::BlocklistFormat;
 pub use acequia_core::DnsListId;
 pub use acequia_core::control::admin::{
-    DNS_LIST_FILE_MAX, DNS_LIST_NAME_MAX, DNS_LIST_PRESETS, DNS_LIST_URL_MAX, DnsGroupFilter,
-    DnsListCategory, DnsListPreset, DnsListProblem, DnsListSource, DnsListSpec,
+    DNS_LIST_FILE_MAX, DNS_LIST_NAME_MAX, DNS_LIST_PRESETS, DNS_LIST_URL_MAX, DnsListCategory,
+    DnsListPreset, DnsListProblem, DnsListSource, DnsListSpec,
 };
 
-use super::{Ago, GroupId};
+use super::{Ago, DnsRuleId};
 
 /// A block list with its state.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -23,8 +23,8 @@ pub struct DnsList {
     pub changed: Option<Ago>,
     /// Why the last download was not used.
     pub problem: Option<DnsListProblem>,
-    /// The groups that apply it.
-    pub groups: Vec<(GroupId, String)>,
+    /// The rules that name it.
+    pub used_by: Vec<(DnsRuleId, String)>,
 }
 
 impl DnsList {

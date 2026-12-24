@@ -783,9 +783,6 @@ impl Component for GroupsScreen {
                             1 => t!("admin-1-rule").into(),
                             n => t!("admin-rules", n = n),
                         });
-                        if let Some(dns) = &g.dns_profile {
-                            parts.push(format!("DNS {}", dns.to_lowercase()));
-                        }
                         keyed(
                             id.0,
                             ResultRow::new(IconName::Users, g.name.clone(), sentence(&parts))
@@ -1006,14 +1003,8 @@ impl Component for GroupScreen {
                     rows(
                         p,
                         vec![
-                            NavRow::new(IconName::Filter, t!("admin-dns-profile"))
-                                .value(
-                                    g.summary
-                                        .dns_profile
-                                        .clone()
-                                        .unwrap_or_else(|| t!("admin-none").into()),
-                                )
-                                .on_press(move || store.go(Route::DnsGroup(id)))
+                            NavRow::new(IconName::Filter, t!("admin-dns-filter"))
+                                .on_press(move || store.go(Route::DnsAdmin))
                                 .into_element(),
                             NavRow::new(IconName::Trash, t!("admin-delete-group"))
                                 .destructive()

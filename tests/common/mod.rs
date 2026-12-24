@@ -246,6 +246,7 @@ pub struct Harness {
     pub platform: Rc<Recorder>,
     scale: f64,
     width: f64,
+    height: f64,
     link_tx: Option<futures_channel::mpsc::UnboundedSender<String>>,
     insets_tx: futures_channel::mpsc::UnboundedSender<Insets>,
     /// The insets the window started with.
@@ -399,6 +400,7 @@ impl Harness {
             platform,
             scale,
             width: f64::from(width),
+            height: f64::from(height),
             link_tx: None,
             insets_tx,
             insets,
@@ -543,6 +545,20 @@ impl Harness {
         self.settle();
     }
 
+    /// Scrolls until `text` is clear of the header and of the bars below.
+    pub fn reveal(&mut self, text: &str) {
+        for _ in 0..12 {
+            let (_, y) = self.position(text);
+            if y < 100. {
+                self.scroll(180., 300., 100.);
+            } else if y > self.height - 160. {
+                self.scroll(180., 300., -100.);
+            } else {
+                return;
+            }
+        }
+    }
+
     /// Clicks the switch on the same line as `text`, at the right edge.
     pub fn click_toggle_of(&mut self, text: &str) {
         let (_, y) = self
@@ -556,7 +572,8 @@ impl Harness {
     /// Clicks the trailing action of a stack header (add, more).
     pub fn click_header_action(&mut self) {
         let width = self.width;
-        self.click_at(width - 28., 28.);
+        let top = f64::from(self.insets.top);
+        self.click_at(width - 28., top + 28.);
     }
 
     /// Centre of the first text `text`, in logical pixels.

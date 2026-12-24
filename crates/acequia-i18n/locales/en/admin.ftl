@@ -79,8 +79,6 @@ admin-it-s-also-its-dns-zone = It's also its DNS zone: { $zone }
 admin-members = Members, { $value }
 admin-rules-that-use-it = Rules that use it
 admin-no-rule-uses-this-group-its = No rule uses this group: its members don't reach anything.
-admin-dns-profile = DNS profile
-admin-none = None
 admin-delete-group = Delete group
 admin-delete-group-2 = Delete the group { $group_name }?
 admin-rules-that-use-it-stop-applying = The rules that use it stop applying to its members. It can't be undone.
@@ -136,11 +134,6 @@ admin-organization-key-of = Organization key of { $domain }
 admin-what-you-share = What you share
 admin-fingerprint-matches = The fingerprint matches
 admin-federation-requested-other-side-still-has = Federation requested; the other side still has to confirm
-admin-allowed = { $filter }, { $value } allowed
-admin-unblock-requests = Unblock requests
-admin-require-filter-can-t-be-paused = Require the filter (can't be paused)
-admin-profiles = Profiles
-admin-by-group = By group
 admin-count-with-warnings = { $n } with warnings
 admin-count-providers = { $n ->
         [one] 1 provider
@@ -159,8 +152,6 @@ admin-lock-members-connection = Lock members' connection?
 admin-lock-members-connection-body = Nobody but whoever administers each machine will be able to disconnect, sign out or switch networks. It applies as soon as each device receives the change.
 admin-lock = Lock
 admin-try-another-name = Try another name.
-admin-no-group-filters-yet = No group filters anything yet. Choose a group's filter from Groups.
-admin-other-groups-filter-nothing = The other groups filter nothing. Choose their filter from Groups.
 admin-provider-detail = { $place }, { $count ->
         [one] 1 person
        *[other] { $count } people

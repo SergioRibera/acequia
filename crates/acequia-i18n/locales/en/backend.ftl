@@ -119,7 +119,6 @@ backend-read-history = Read the history
 backend-since = Since { $value }
 backend-offered-by-in = Offered by { $exit } in { $region }, { $value }
 backend-rejected-in = Rejected in { $region }
-backend-no-filter = No filter
 backend-not-reported = Not reported
 backend-yes = Yes
 backend-no = No
@@ -296,3 +295,8 @@ backend-changed-dns-lists-of = { $group } now uses { $count ->
         [one] 1 block list
        *[other] { $count } block lists
     }.
+backend-added-dns-rule = Added the DNS rule { $rule }.
+backend-edited-dns-rule = Edited the DNS rule { $rule }.
+backend-deleted-dns-rule = Deleted the DNS rule { $rule }.
+backend-turned-on-dns-rule = Turned on the DNS rule { $rule }.
+backend-turned-off-dns-rule = Turned off the DNS rule { $rule }.

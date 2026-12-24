@@ -32,6 +32,8 @@ mod analytics;
 mod asks;
 #[path = "flows/dns_lists.rs"]
 mod dns_lists;
+#[path = "flows/dns_rules.rs"]
+mod dns_rules;
 #[path = "flows/integrations.rs"]
 mod integrations;
 #[path = "flows/live.rs"]
@@ -205,7 +207,7 @@ fn dns_history_see_all_search_clear_and_turn_off() {
     assert!(h.has("3 veces, regla local"), "{:?}", h.texts());
     assert!(h.has("hace 1 min"), "{:?}", h.texts());
     assert!(!h.has("cloudflare-dns.com"), "only the latest five");
-    h.scroll(180., 300., -300.);
+    h.reveal("Ver todo");
     h.click("Ver todo");
     assert!(h.has("Lo bloqueado"), "{:?}", h.texts());
     assert!(h.has("cloudflare-dns.com"), "{:?}", h.texts());
@@ -224,6 +226,7 @@ fn dns_history_see_all_search_clear_and_turn_off() {
     h.click("DNS");
     assert!(h.has("Nada bloqueado todavía"), "{:?}", h.texts());
     assert!(h.has("Se guarda solo en este equipo: no se manda a tu organización ni a nadie."));
+    h.reveal("Guardar lo bloqueado");
     h.click_toggle_of("Guardar lo bloqueado");
     assert!(h.has_part("No se guarda qué se bloqueó"), "{:?}", h.texts());
     h.click_toggle_of("Guardar lo bloqueado");

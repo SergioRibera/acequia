@@ -117,6 +117,8 @@ pub struct Store {
     pub unblock: State<Option<String>>,
     /// The token or webhook being written (K03, W03) and their pickers.
     pub integrations: crate::ui::screens::integrations::Drafts,
+    /// The DNS rule being written and what "¿Por qué se bloquea?" asks.
+    pub dns: crate::ui::screens::dns_rules::Drafts,
 }
 
 impl Store {

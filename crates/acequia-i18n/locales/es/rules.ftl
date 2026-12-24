@@ -43,7 +43,6 @@ rules-ports = Puertos
 rules-if-you-leave-it-empty-all = Si lo dejás vacío, todo el tráfico
 rules-when = Cuándo
 rules-always = Siempre
-rules-active-now-until = Activa ahora, hasta las { $value }:{ $value2 }
 rules-description = Descripción
 rules-so-other-admins-understand-what-it = Para que otros admins entiendan para qué está
 rules-check-marked-fields = Revisá los campos marcados

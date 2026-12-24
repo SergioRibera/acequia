@@ -11,6 +11,7 @@ mod analytics;
 mod asks;
 mod collected;
 mod dns_lists;
+mod dns_rules;
 mod integrations;
 mod networks;
 mod scim;
@@ -20,6 +21,7 @@ pub use analytics::*;
 pub use asks::*;
 pub use collected::{Collected, CollectedDomain, collected, collected_text, rise_text};
 pub use dns_lists::*;
+pub use dns_rules::*;
 pub use integrations::*;
 pub use networks::*;
 pub use scim::*;
@@ -298,6 +300,8 @@ pub struct DnsInfo {
     /// may not read them (another account's device) or the service keeps
     /// none.
     pub history: Option<DnsHistory>,
+    /// What a rule lets this person or device through to.
+    pub allowed: Vec<AllowedName>,
 }
 
 /// The names the DNS filter blocked on this device, kept on the device
@@ -322,6 +326,8 @@ pub struct BlockedDomain {
     pub reason: String,
     /// An administrator can be asked for it.
     pub asks: bool,
+    /// When it stops being blocked, in Unix seconds.
+    pub until: Option<i64>,
     /// Since it was last blocked.
     pub when: Ago,
     /// Times blocked.
@@ -739,7 +745,6 @@ pub struct GroupSummary {
     pub people: u32,
     pub devices: u32,
     pub rules: u32,
-    pub dns_profile: Option<String>,
     /// Only an owner may hand this group out (it holds admin roles).
     pub owner_only: bool,
 }
@@ -933,6 +938,47 @@ pub struct Schedule {
     pub zone: String,
 }
 
+impl Schedule {
+    /// As the coordinator takes it.
+    #[must_use]
+    pub fn to_spec(&self) -> acequia_core::control::admin::ScheduleSpec {
+        let days = self
+            .days
+            .iter()
+            .enumerate()
+            .filter(|(_, on)| **on)
+            .fold(0u8, |bits, (bit, _)| bits | (1 << bit));
+        let minutes = |(h, m): (u8, u8)| u16::from(h) * 60 + u16::from(m);
+        acequia_core::control::admin::ScheduleSpec {
+            days,
+            from: minutes(self.from),
+            to: minutes(self.to),
+            zone: self.zone.clone(),
+        }
+    }
+}
+
+impl From<&acequia_core::control::admin::ScheduleSpec> for Schedule {
+    fn from(spec: &acequia_core::control::admin::ScheduleSpec) -> Self {
+        let mut days = [false; 7];
+        for (bit, day) in days.iter_mut().enumerate() {
+            *day = spec.days & (1 << bit) != 0;
+        }
+        let time = |minutes: u16| {
+            (
+                u8::try_from(minutes / 60).unwrap_or(0),
+                u8::try_from(minutes % 60).unwrap_or(0),
+            )
+        };
+        Self {
+            days,
+            from: time(spec.from),
+            to: time(spec.to),
+            zone: spec.zone.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RuleKind {
     Visual,
@@ -979,7 +1025,6 @@ pub struct Rule {
     pub pending: Option<(RequestId, PendingAction)>,
     /// Set when a reference no longer exists.
     pub error: Option<String>,
-    pub dns_profile: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1075,6 +1120,10 @@ pub enum Field {
     Ports,
     Schedule,
     Name,
+    /// The names of a DNS rule.
+    Domains,
+    /// When a DNS rule ends.
+    Until,
     /// A webhook's URL.
     Url,
     /// A webhook's events.
@@ -1322,50 +1371,6 @@ pub struct Share {
     pub offered: bool,
     pub devices: u32,
     pub used_by: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DnsProfile {
-    pub name: String,
-    pub summary: String,
-    pub groups: Vec<(GroupId, String)>,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DnsAdmin {
-    pub profiles: Vec<DnsProfile>,
-    /// Every group with what filters its DNS.
-    pub groups: Vec<DnsGroupRow>,
-    pub allowed_domains: u32,
-    /// Unblock requests waiting; `None` where nobody can ask for one.
-    pub unblock_requests: Option<u32>,
-    /// Whether members may pause the filter; `None` where it cannot be
-    /// enforced.
-    pub enforced: Option<bool>,
-}
-
-/// One group in the DNS admin list.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DnsGroupRow {
-    pub id: GroupId,
-    pub name: String,
-    /// Its profile, its own lists ("2 listas") or "Sin filtro".
-    pub filter: String,
-    pub allowed: u32,
-}
-
-/// What filters a group's DNS, with the lists it can choose from.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DnsGroup {
-    pub group: String,
-    pub devices: u32,
-    /// The profile its lists come from; choosing lists leaves it.
-    pub profile: Option<String>,
-    pub filter: DnsGroupFilter,
-    /// Every list of the organization.
-    pub lists: Vec<DnsList>,
-    /// Domains never blocked for its members.
-    pub allowed: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

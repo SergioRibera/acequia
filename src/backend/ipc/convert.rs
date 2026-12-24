@@ -11,10 +11,11 @@ use acequia_core::{ClientVersion, OrgId};
 
 use super::state::{Directory, Ids, RuleSlot, short};
 use crate::backend::BackendError;
-use crate::backend::mock::{describe_ports, describe_rule, describe_schedule};
+use crate::backend::clock::describe_schedule;
+use crate::backend::mock::{describe_ports, describe_rule};
 use crate::backend::types::{
     self as app, Ago, Condition, DiffRow, Effect, Field, FieldError, Impact, PortRange,
-    PostureCheck, Protocol, Rule, RuleKind, Schedule, Selector, Target, Verdict, Warning,
+    PostureCheck, Protocol, Rule, RuleKind, Selector, Target, Verdict, Warning,
 };
 
 /// Seconds since the Unix epoch now.
@@ -140,14 +141,14 @@ impl Names<'_> {
         })
     }
 
-    fn selector(&mut self, selector: &core::Selector) -> Selector {
+    pub(super) fn selector(&mut self, selector: &core::Selector) -> Selector {
         Selector {
             any_of: selector.any_of.iter().map(|t| self.target(t)).collect(),
             except: selector.except.iter().map(|t| self.target(t)).collect(),
         }
     }
 
-    fn selector_back(&self, selector: &Selector) -> core::Selector {
+    pub(super) fn selector_back(&self, selector: &Selector) -> core::Selector {
         core::Selector {
             any_of: selector
                 .any_of
@@ -215,7 +216,6 @@ impl Names<'_> {
                     devices: summary.who_devices,
                     pending,
                     error: None,
-                    dns_profile: None,
                 }
             }
         }
@@ -249,7 +249,7 @@ impl Names<'_> {
             who: self.selector(&rule.who),
             reaches: self.selector(&rule.reaches),
             ports: rule.ports.iter().copied().map(port).collect(),
-            schedule: rule.schedule.as_ref().map(schedule),
+            schedule: rule.schedule.as_ref().map(Into::into),
             requires,
             kind: RuleKind::Visual,
             source: None,
@@ -257,7 +257,6 @@ impl Names<'_> {
             devices: 0,
             pending: None,
             error: None,
-            dns_profile: None,
         }
     }
 
@@ -281,7 +280,7 @@ impl Names<'_> {
             who: self.selector_back(&rule.who),
             reaches: self.selector_back(&rule.reaches),
             ports: rule.ports.iter().filter_map(port_back).collect(),
-            schedule: rule.schedule.as_ref().map(schedule_back),
+            schedule: rule.schedule.as_ref().map(app::Schedule::to_spec),
             requires: rule
                 .requires
                 .iter()
@@ -532,7 +531,6 @@ pub(super) fn finding_rule(finding: &core::Finding) -> Rule {
         devices: 0,
         pending: None,
         error: None,
-        dns_profile: None,
     }
 }
 
@@ -597,41 +595,6 @@ fn port_back(range: &PortRange) -> Option<core::PortRule> {
         Protocol::Tcp => core::PortRule::Tcp(bounds()?),
         Protocol::Udp => core::PortRule::Udp(bounds()?),
     })
-}
-
-fn schedule(spec: &core::ScheduleSpec) -> Schedule {
-    let mut days = [false; 7];
-    for (bit, day) in days.iter_mut().enumerate() {
-        *day = spec.days & (1 << bit) != 0;
-    }
-    let time = |minutes: u16| {
-        (
-            u8::try_from(minutes / 60).unwrap_or(0),
-            u8::try_from(minutes % 60).unwrap_or(0),
-        )
-    };
-    Schedule {
-        days,
-        from: time(spec.from),
-        to: time(spec.to),
-        zone: spec.zone.clone(),
-    }
-}
-
-fn schedule_back(schedule: &Schedule) -> core::ScheduleSpec {
-    let days = schedule
-        .days
-        .iter()
-        .enumerate()
-        .filter(|(_, on)| **on)
-        .fold(0u8, |bits, (bit, _)| bits | (1 << bit));
-    let minutes = |(h, m): (u8, u8)| u16::from(h) * 60 + u16::from(m);
-    core::ScheduleSpec {
-        days,
-        from: minutes(schedule.from),
-        to: minutes(schedule.to),
-        zone: schedule.zone.clone(),
-    }
 }
 
 /// What the editor checks before asking the coordinator, with the
@@ -704,6 +667,8 @@ pub(super) fn problems(problems: &[core::Problem]) -> Vec<FieldError> {
                 | core::Field::Description
                 | core::Field::Note
                 | core::Field::Request => Field::Name,
+                core::Field::Domains => Field::Domains,
+                core::Field::Until => Field::Until,
                 core::Field::Url => Field::Url,
                 core::Field::Events => Field::Events,
             },
@@ -941,10 +906,10 @@ mod tests {
             to: 20 * 60 + 30,
             zone: "America/Argentina/Buenos_Aires".to_owned(),
         };
-        let shown = schedule(&spec);
+        let shown = app::Schedule::from(&spec);
         assert_eq!(shown.days, [true, true, true, true, true, false, false]);
         assert_eq!(shown.to, (20, 30));
-        assert_eq!(schedule_back(&shown), spec);
+        assert_eq!(shown.to_spec(), spec);
         for rule in [
             core::PortRule::Tcp(acequia_core::PortRange::single(22)),
             core::PortRule::Udp(acequia_core::PortRange::try_from((8000, 8100)).unwrap()),

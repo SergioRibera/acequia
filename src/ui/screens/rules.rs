@@ -13,7 +13,8 @@ use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::{loaded, page, pair};
-use crate::backend::mock::{describe_ports, describe_rule, describe_schedule};
+use crate::backend::clock::describe_schedule;
+use crate::backend::mock::{describe_ports, describe_rule};
 use crate::backend::{
     Change, Effect, Field, FieldError, Preview, RequestId, Rule, RuleId, RuleKind, Selector,
     Submitted, Target, Warning,
@@ -72,7 +73,6 @@ impl Draft {
                 devices: 0,
                 pending: None,
                 error: None,
-                dns_profile: None,
             },
             show_errors: false,
             change: None,
@@ -120,7 +120,7 @@ impl Draft {
                 message: t!("rules-choose-at-least-one-group-person").into(),
             });
         }
-        if rule.reaches.any_of.is_empty() && rule.dns_profile.is_none() {
+        if rule.reaches.any_of.is_empty() {
             errors.push(FieldError {
                 field: Field::Reaches,
                 message: t!("rules-choose-at-least-one-destination").into(),
@@ -307,8 +307,6 @@ impl Component for RulesScreen {
                             let mut draft = store.draft;
                             if r.kind == RuleKind::Advanced {
                                 store.go(Route::AdvancedRule(r.id));
-                            } else if r.dns_profile.is_some() {
-                                store.go(Route::DnsGroup(crate::backend::GroupId(10)));
                             } else {
                                 draft.set(Draft::edit(r.clone()));
                                 store.go(Route::RuleEditor);
@@ -473,6 +471,7 @@ impl Component for EditorScreen {
         let p = use_look().palette;
         let store = use_store();
         let mut draft = store.draft;
+        let clock = use_backend().clock();
         let d = draft.read().clone();
         let rule = &d.rule;
         let errors = if d.show_errors { d.errors() } else { vec![] };
@@ -626,6 +625,10 @@ impl Component for EditorScreen {
                 .into_element(),
             );
         }
+        let now = rule
+            .schedule
+            .as_ref()
+            .and_then(|schedule| opening_text(schedule, &clock));
         body.push(
             ValueField {
                 label: t!("rules-when").into(),
@@ -634,14 +637,8 @@ impl Component for EditorScreen {
                     .schedule
                     .as_ref()
                     .map_or_else(|| t!("rules-always").into(), describe_schedule),
-                helper: rule.schedule.as_ref().map(|s| {
-                    t!(
-                        "rules-active-now-until",
-                        value = s.to.0,
-                        value2 = format!("{:02}", s.to.1)
-                    )
-                }),
-                helper_color: rule.schedule.as_ref().map(|_| p.success),
+                helper_color: now.as_ref().filter(|(open, _)| *open).map(|_| p.success),
+                helper: now.map(|(_, words)| words),
                 on_press: Action::new(move || store.go(Route::PickSchedule)),
             }
             .into_element(),

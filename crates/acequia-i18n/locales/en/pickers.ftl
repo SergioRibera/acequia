@@ -53,10 +53,7 @@ pickers-use-hh-mm = Use HH:MM
 pickers-to = To
 pickers-ends-next-day = Ends the next day.
 pickers-time-zone = Time zone
-pickers-organization-s-by-default-schedule-doesn = The organization's by default. The schedule doesn't depend on the device's zone.
 pickers-when = When
-pickers-active-now = Active now
-pickers-ends-today-at-and-comes-back = Ends today at { $value }:{ $value2 } and comes back Monday at { $value3 }:{ $value4 }. When it ends, open connections are cut.
 pickers-security-updates-from-last-30-days = Security updates from the last 30 days
 pickers-filevault-bitlocker-luks-or-phone-s = FileVault, BitLocker, LUKS or the phone's encryption
 pickers-with-password-pin-or-biometrics = With a password, PIN or biometrics
@@ -71,3 +68,8 @@ pickers-done-chosen = { $n ->
         [0] Done
        *[other] Done, { $n } chosen
     }
+pickers-zone-of-the-schedule = The schedule doesn't depend on where each device is.
+pickers-open-connections-are-cut = When it ends, open connections are cut.
+pickers-search-zone = Search city or zone
+pickers-try-a-city = Try a big city in the same zone.
+pickers-time-there = It is { $time } there now

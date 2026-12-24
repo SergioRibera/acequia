@@ -1,8 +1,7 @@
-//! Block lists: adding a public one, importing a file, choosing what a
-//! group applies, and asking from the notification of a blocked name.
+//! Block lists: adding a public one, importing a file and asking from the notification of a blocked name.
 
 use acequia::backend::mock::{MockConfig, Scenario};
-use acequia::backend::{DnsList, DnsListSource, GroupId, PickProblem, PickedText};
+use acequia::backend::{DnsList, DnsListSource, PickProblem, PickedText};
 use acequia::ui::nav::{Route, Tab};
 
 use super::{Harness, Opts};
@@ -28,13 +27,13 @@ fn lists(h: &Harness) -> Vec<DnsList> {
 /// A public list needs a tap to choose it and another to add it.
 #[test]
 fn a_public_list_is_added() {
-    let mut h = Harness::new(admin(Route::DnsAdmin));
+    let mut h = Harness::new(admin(Route::DnsLists));
     h.click_header_action();
     h.wait_for("Desde un archivo");
     h.click_part("sin romper páginas");
     h.click("Agregar lista");
     assert!(
-        h.has("Lista agregada. Ahora elegí qué grupos la usan"),
+        h.has("Lista agregada. Ahora usala en una regla"),
         "{:?}",
         h.texts()
     );
@@ -48,7 +47,7 @@ fn a_public_list_is_added() {
     h.wait_for("Desde un archivo");
     h.click_part("sin romper páginas");
     assert!(
-        h.has("Ningún grupo la usa, así que no bloquea nada."),
+        h.has("Ninguna regla la usa, así que no bloquea nada."),
         "{:?}",
         h.texts()
     );
@@ -103,63 +102,18 @@ fn a_file_is_imported() {
     assert_eq!((added.spec.name.as_str(), added.rules), ("obra", Some(2)));
 }
 
-/// Lists are switched together and saved once; the profile is left.
-#[test]
-fn a_group_chooses_its_lists() {
-    let mut h = Harness::new(admin(Route::DnsGroup(GroupId(10))));
-    assert!(h.has("Usa el perfil Estricto"), "{:?}", h.texts());
-    assert!(!h.has("Guardar cambios"), "{:?}", h.texts());
-    h.click_toggle_of("Redes sociales");
-    h.click_toggle_of("Redes sociales");
-    assert!(!h.has("Guardar cambios"), "{:?}", h.texts());
-    h.click_toggle_of("Redes sociales");
-    h.click("Guardar cambios");
-    assert!(h.has("Se guardó el filtro del grupo"), "{:?}", h.texts());
-    let social = lists(&h)
-        .into_iter()
-        .find(|list| list.spec.name == "Redes sociales")
-        .expect("the list");
-    assert!(social.groups.iter().any(|(id, _)| *id == GroupId(10)));
-}
-
-/// With a second administrator the change waits.
-#[test]
-fn a_change_waits_for_another_administrator() {
-    let mut h = Harness::new(at(
-        Scenario::Admin,
-        Tab::Admin,
-        Route::DnsGroup(GroupId(15)),
-    ));
-    h.click_toggle_of("Publicidad y rastreo");
-    h.click("Guardar cambios");
-    assert!(h.has("Solicitud enviada a lucia"), "{:?}", h.texts());
-}
-
 #[test]
 fn a_list_in_use_is_not_deleted() {
-    let mut h = Harness::new(admin(Route::DnsAdmin));
+    let mut h = Harness::new(admin(Route::DnsLists));
     h.click("Amenazas");
     h.click("Eliminar lista");
     assert!(!h.has("¿Eliminar Amenazas?"), "{:?}", h.texts());
-    let mut h = Harness::new(admin(Route::DnsAdmin));
+    let mut h = Harness::new(admin(Route::DnsLists));
     h.click("Bloqueos de la oficina");
     h.click("Eliminar lista");
     h.click_last("Eliminar lista");
     assert!(h.has("Lista eliminada"), "{:?}", h.texts());
     assert_eq!(lists(&h).len(), 3);
-}
-
-/// Auditors read what is filtered and change nothing.
-#[test]
-fn auditors_only_read() {
-    let mut h = Harness::new(at(
-        Scenario::Auditor,
-        Tab::Admin,
-        Route::DnsGroup(GroupId(15)),
-    ));
-    h.click_toggle_of("Publicidad y rastreo");
-    h.click_toggle_of("Bloquear DNS cifrado público");
-    assert!(!h.has("Guardar cambios"), "{:?}", h.texts());
 }
 
 /// The notification's button asks for confirmation; nothing is sent by

@@ -10,6 +10,7 @@ use acequia_core::control::admin::{
 };
 
 use super::state::{Directory, Ids};
+use crate::backend::clock::Clock;
 use crate::backend::types::{Notice, NoticeChannel, provider_name};
 
 /// Seconds a posture notice of one check is not repeated.
@@ -429,17 +430,30 @@ pub(super) fn analytics(
     ))
 }
 
-/// A list of the organization blocked a name, and it says so.
-pub(super) fn name_blocked(blocked: &acequia_ipc::dns_history::BlockedByList) -> Notice {
+/// A list of the organization blocked a name, and it says so, and when it
+/// is over (`until`).
+pub(super) fn name_blocked(
+    blocked: &acequia_ipc::dns_history::BlockedByList,
+    until: Option<i64>,
+) -> Notice {
     let list = &blocked.list;
+    let mut body = if list.reason.is_empty() {
+        t!("dns-notice-list", list = list.name)
+    } else {
+        list.reason.clone()
+    };
+    if let Some(until) = until {
+        if !body.ends_with(['.', '!', '?']) {
+            body.push('.');
+        }
+        body.push(' ');
+        body.push_str(&Clock::device().back(until));
+        body.push('.');
+    }
     notice(
         format!("dns:{}", blocked.name),
         &t!("dns-notice-blocked", domain = blocked.name),
-        if list.reason.is_empty() {
-            t!("dns-notice-list", list = list.name)
-        } else {
-            list.reason.clone()
-        },
+        body,
         list.requests.then(|| t!("dns-notice-ask")),
         if list.requests {
             format!("acequia://dns/ask/{}", blocked.name)
@@ -553,7 +567,7 @@ mod tests {
                 requests: true,
             },
         };
-        let told = name_blocked(&blocked);
+        let told = name_blocked(&blocked, None);
         assert_eq!(
             told.title,
             "facebook.com está bloqueado por tu organización"
@@ -563,8 +577,13 @@ mod tests {
         assert_eq!(told.link, "acequia://dns/ask/facebook.com");
         blocked.list.requests = false;
         blocked.list.reason = "En horario de trabajo no".to_owned();
-        let told = name_blocked(&blocked);
-        assert_eq!(told.body, "En horario de trabajo no");
+        let told = name_blocked(&blocked, Some(Clock::device().now() + 60 * 86_400));
+        assert!(
+            told.body
+                .starts_with("En horario de trabajo no. Vuelve el "),
+            "{}",
+            told.body
+        );
         assert_eq!((told.action, told.link.as_str()), (None, "acequia://dns"));
     }
 

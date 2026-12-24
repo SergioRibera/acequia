@@ -4,13 +4,12 @@ use std::time::Duration;
 
 use acequia_core::DnsListId;
 use acequia_core::control::admin::{
-    self as core, AdminCall, AdminReply, DNS_LIST_PART_SIZE, DnsGroupFilter, DnsListSource,
-    DnsListSpec,
+    self as core, AdminCall, AdminReply, DNS_LIST_PART_SIZE, DnsListSource, DnsListSpec,
 };
 
 use super::super::convert::ago;
 use super::{Admin, unexpected};
-use crate::backend::types::{self as app, DnsGroup, DnsList, PickedText, Submitted};
+use crate::backend::types::{DnsList, PickedText, Submitted};
 use crate::backend::{BackendError, Pending};
 
 /// A file travels in parts, and the coordinator takes so many calls a
@@ -24,25 +23,22 @@ impl Admin {
         let AdminReply::DnsLists(lists) = self.call(AdminCall::DnsLists).await? else {
             return Err(unexpected());
         };
-        Ok(self
-            .names(None, |n| {
-                lists
+        let rules = self.dns_rule_views().await?;
+        Ok(lists
+            .iter()
+            .map(|view| DnsList {
+                id: view.id,
+                spec: view.list.clone(),
+                rules: view.rules,
+                changed: view.pinned_at.map(ago),
+                problem: view.problem,
+                used_by: rules
                     .iter()
-                    .map(|view| DnsList {
-                        id: view.id,
-                        spec: view.list.clone(),
-                        rules: view.rules,
-                        changed: view.pinned_at.map(ago),
-                        problem: view.problem,
-                        groups: view
-                            .groups
-                            .iter()
-                            .map(|group| (n.ids.group(*group), n.dir.group_name(*group)))
-                            .collect(),
-                    })
-                    .collect()
+                    .filter(|rule| rule.rule.lists.contains(&view.id))
+                    .map(|rule| (rule.id, rule.rule.name.clone()))
+                    .collect(),
             })
-            .await)
+            .collect())
     }
 
     /// Sends the content of an imported list, a part at a time.
@@ -94,49 +90,6 @@ pub(in super::super) fn dns_lists(admin: &Admin) -> Pending<Vec<DnsList>> {
     })
 }
 
-pub(in super::super) fn dns_group(admin: &Admin, group: app::GroupId) -> Pending<DnsGroup> {
-    admin.run(async move |a| {
-        a.directory().await?;
-        let remote = a.remote_group(group)?;
-        let AdminReply::DnsGroupFilter(view) =
-            a.call(AdminCall::DnsGroupFilter { group: remote }).await?
-        else {
-            return Err(unexpected());
-        };
-        let AdminReply::DnsGroup(assigned) = a.call(AdminCall::DnsGroup { group: remote }).await?
-        else {
-            return Err(unexpected());
-        };
-        let profile = match assigned.profile {
-            Some(id) => match a.call(AdminCall::DnsProfiles).await? {
-                AdminReply::DnsProfiles(profiles) => profiles
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.profile.name),
-                _ => None,
-            },
-            None => None,
-        };
-        let lists = a.lists().await?;
-        let (group, devices) = a
-            .names(None, |n| {
-                (
-                    n.dir.group_name(remote),
-                    n.dir.group(remote).map_or(0, |g| g.devices),
-                )
-            })
-            .await;
-        Ok(DnsGroup {
-            group,
-            devices,
-            profile,
-            filter: view.filter,
-            lists,
-            allowed: view.allowed_domains,
-        })
-    })
-}
-
 pub(in super::super) fn save_dns_list(
     admin: &Admin,
     id: Option<DnsListId>,
@@ -167,18 +120,6 @@ pub(in super::super) fn delete_dns_list(admin: &Admin, id: DnsListId) -> Pending
 
 pub(in super::super) fn refresh_dns_list(admin: &Admin, id: DnsListId) -> Pending<()> {
     admin.run(async move |a| a.done(AdminCall::DnsListRefresh { id }).await)
-}
-
-pub(in super::super) fn set_dns_group(
-    admin: &Admin,
-    group: app::GroupId,
-    filter: DnsGroupFilter,
-) -> Pending<Submitted> {
-    admin.run(async move |a| {
-        let group = a.remote_group(group)?;
-        a.submit_list(core::Change::DnsGroupLists { group, filter })
-            .await
-    })
 }
 
 #[cfg(test)]

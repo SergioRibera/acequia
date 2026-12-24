@@ -43,7 +43,6 @@ rules-ports = Ports
 rules-if-you-leave-it-empty-all = If you leave it empty, all traffic
 rules-when = When
 rules-always = Always
-rules-active-now-until = Active now, until { $value }:{ $value2 }
 rules-description = Description
 rules-so-other-admins-understand-what-it = So other admins understand what it's for
 rules-check-marked-fields = Check the marked fields

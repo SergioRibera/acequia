@@ -5,6 +5,7 @@
 //! `design/policy-editor.md` (section 9) and is served by [`mock`] until
 //! the coordinator admin API exists. Screens never know which one runs.
 
+pub mod clock;
 pub mod links;
 pub mod mock;
 pub mod offload;
@@ -100,6 +101,11 @@ pub trait Backend {
     /// controls of a feature it cannot.
     fn offers(&self, feature: Feature) -> bool;
 
+    /// Now, on this device's wall clock.
+    fn clock(&self) -> clock::Clock {
+        clock::Clock::device()
+    }
+
     /// Subscribes to pushed events.
     fn events(&self) -> Events;
 
@@ -136,8 +142,6 @@ pub trait Backend {
     fn asks(&self, mailbox: AskBox, skip: usize) -> Pending<Page<Ask>>;
     /// Tells the member it is done or refused; changes nothing else.
     fn answer_ask(&self, id: AskId, granted: bool, reason: String) -> Pending<()>;
-    /// Adds `domain` to what the filter of `group` always lets through.
-    fn allow_domain(&self, group: GroupId, domain: String, note: String) -> Pending<Submitted>;
     fn account(&self) -> Pending<Account>;
     fn my_devices(&self) -> Pending<Vec<MyDevice>>;
     // ----- saved networks (design/networks.md) -----
@@ -280,8 +284,6 @@ pub trait Backend {
     fn set_role_member(&self, role: Role, user: UserId, member: bool) -> Pending<()>;
     fn exit_node_admin(&self) -> Pending<Vec<ExitNodeAdmin>>;
     fn shares(&self) -> Pending<Vec<Share>>;
-    fn dns_profiles(&self) -> Pending<DnsAdmin>;
-    fn dns_group(&self, group: GroupId) -> Pending<DnsGroup>;
     /// The organization's block lists.
     fn dns_lists(&self) -> Pending<Vec<DnsList>>;
     /// Adds (`None`) or changes a list. `file` is the content its
@@ -292,12 +294,24 @@ pub trait Backend {
         spec: DnsListSpec,
         file: Option<PickedText>,
     ) -> Pending<Submitted>;
-    /// Deletes a list no group uses.
+    /// Deletes a list no rule uses.
     fn delete_dns_list(&self, id: DnsListId) -> Pending<Submitted>;
     /// Downloads a list now; what it finds shows in [`Backend::dns_lists`].
     fn refresh_dns_list(&self, id: DnsListId) -> Pending<()>;
-    /// Replaces what filters a group's DNS.
-    fn set_dns_group(&self, group: GroupId, filter: DnsGroupFilter) -> Pending<Submitted>;
+    /// The DNS rules, in the order they were made.
+    fn dns_rules(&self) -> Pending<Vec<DnsRule>>;
+    /// What adding (`None`) or changing a rule would do.
+    fn preview_dns_rule(&self, id: Option<DnsRuleId>, rule: DnsRuleForm) -> Pending<DnsRuleReach>;
+    fn save_dns_rule(
+        &self,
+        id: Option<DnsRuleId>,
+        rule: DnsRuleForm,
+        note: String,
+    ) -> Pending<Submitted>;
+    fn turn_dns_rule(&self, id: DnsRuleId, enabled: bool) -> Pending<Submitted>;
+    fn delete_dns_rule(&self, id: DnsRuleId) -> Pending<Submitted>;
+    /// Why `name` is blocked for a person or a device, or is not.
+    fn explain_dns(&self, who: Target, name: String) -> Pending<DnsExplained>;
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture>;
 
     // ----- admin: integrations (design/integrations.md) -----

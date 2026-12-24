@@ -2,7 +2,7 @@
 //! confirmation, and the inbox of whoever runs the network.
 
 use acequia::backend::mock::{MockConfig, Scenario};
-use acequia::backend::{AskState, DeviceId};
+use acequia::backend::{AskState, DeviceId, DnsRule};
 use acequia::ui::nav::{Route, Tab};
 use acequia::ui::theme::FormFactor;
 
@@ -127,14 +127,26 @@ fn an_ask_is_marked_done() {
     h.shot("pedidos-respondidos");
 }
 
-/// A name is allowed in one step; with a second administrator the change
-/// waits and the ask stays open.
+fn rules(h: &Harness) -> Vec<DnsRule> {
+    let mut rules = Vec::new();
+    h.backend.with_world(|w| rules = w.dns_rules());
+    rules
+}
+
+/// A name is allowed in one step, by default for that person and for a
+/// while.
 #[test]
-fn a_name_is_allowed_for_the_group() {
+fn a_name_is_allowed_for_a_while() {
     let mut h = Harness::new(at(Scenario::SoleAdmin, Tab::Admin, Route::Asks));
     h.click("cdn.segment.example");
+    assert!(
+        h.has("Lo bloquea Sin anuncios, por la lista Publicidad y rastreo."),
+        "{:?}",
+        h.texts()
+    );
     h.shot("pedido-dominio");
-    h.click("Habilitar en devs");
+    h.click("1 hora");
+    h.click("Permitir hasta las 16:00");
     let mut asks = Vec::new();
     h.backend.with_world(|w| asks = w.asks());
     assert!(
@@ -142,21 +154,47 @@ fn a_name_is_allowed_for_the_group() {
             .any(|a| a.subject.name() == "cdn.segment.example" && a.state == AskState::Granted),
         "{asks:?}"
     );
+    let rule = rules(&h).pop().expect("the rule");
+    assert_eq!(rule.form.name, "ana: cdn.segment.example");
+    assert_eq!(rule.form.who.any_of[0].label(), "ana");
+    assert_eq!(rule.form.names, ["cdn.segment.example"]);
+    assert!(rule.form.until.is_some() && rule.active);
+}
 
-    let mut h = Harness::new(at(Scenario::Admin, Tab::Admin, Route::Asks));
+#[test]
+fn a_name_is_allowed_for_the_group() {
+    let mut h = Harness::new(at(Scenario::SoleAdmin, Tab::Admin, Route::Asks));
     h.click("cdn.segment.example");
-    h.click("Habilitar en devs");
+    h.reveal("A todo el grupo devs");
+    h.click("A todo el grupo devs");
+    h.click_last("Permitir");
+    let rule = rules(&h).pop().expect("the rule");
+    assert_eq!(rule.form.who.any_of[0].label(), "devs");
+    assert_eq!(rule.form.until, None);
+}
+
+/// With a second administrator the rule waits and the ask stays open.
+#[test]
+fn a_permission_waits_for_another_administrator() {
+    let mut h = Harness::new(at(Scenario::Admin, Tab::Admin, Route::Asks));
+    let before = rules(&h).len();
+    h.click("cdn.segment.example");
+    h.reveal("Solo a ana, siempre");
+    h.click("Solo a ana, siempre");
+    h.click_last("Permitir");
     assert!(
         h.has("El cambio espera aprobación. El pedido sigue abierto"),
         "{:?}",
         h.texts()
     );
+    let mut asks = Vec::new();
     h.backend.with_world(|w| asks = w.asks());
     assert!(
         asks.iter()
             .any(|a| a.subject.name() == "cdn.segment.example" && a.state == AskState::Pending),
         "{asks:?}"
     );
+    assert_eq!(rules(&h).len(), before);
 }
 
 #[test]

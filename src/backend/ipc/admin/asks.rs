@@ -5,7 +5,7 @@ use acequia_core::control::admin::{self as core, AdminCall, AdminReply};
 
 use super::super::convert::{ago, initials};
 use super::{Admin, page, unexpected, unknown};
-use crate::backend::types::{self as app, Ask, AskBox, AskSubject, Page, Submitted, Target};
+use crate::backend::types::{self as app, Ask, AskBox, AskSubject, Page, Target};
 use crate::backend::{BackendError, Pending};
 
 impl Admin {
@@ -117,34 +117,5 @@ pub(in super::super) fn answer_ask(
             reason,
         })
         .await
-    })
-}
-
-/// Adds `domain` to the names the filter of `group` always lets through.
-pub(in super::super) fn allow_domain(
-    admin: &Admin,
-    group: app::GroupId,
-    domain: String,
-    note: String,
-) -> Pending<Submitted> {
-    admin.run(async move |a| {
-        let group = a.remote_group(group)?;
-        let AdminReply::DnsGroup(view) = a.call(AdminCall::DnsGroup { group }).await? else {
-            return Err(unexpected());
-        };
-        let mut domains = view.allowed_domains;
-        if domains.contains(&domain) {
-            let version = a.me().await?.policy_version;
-            return Ok(Submitted::Applied { version });
-        }
-        domains.extend([domain]);
-        let change = core::Change::DnsAllowedDomains { group, domains };
-        Ok(match a.submit_core(change, note).await? {
-            core::Submitted::Applied { version } => Submitted::Applied { version },
-            core::Submitted::Requested { id, .. } => Submitted::Requested {
-                id: a.ctx.ids().request(id),
-                approver: String::new(),
-            },
-        })
     })
 }

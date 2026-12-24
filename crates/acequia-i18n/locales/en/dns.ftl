@@ -52,3 +52,4 @@ dns-history-show-more = Show more
 dns-notice-blocked = Your organization blocks { $domain }
 dns-notice-list = Blocked by the list { $list }.
 dns-notice-ask = Ask to unblock
+dns-allowed-for-you = Allowed for you

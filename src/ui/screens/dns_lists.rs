@@ -1,35 +1,31 @@
-//! Filtro DNS for administrators: the organization's block lists (public
-//! ones, from an address or from a file) and what each group applies.
+//! The organization's block lists: public ones, from an address or from a
+//! file. What they block and for whom, the rules say (`dns_rules`).
 
 use acequia_core::BlocklistFormat;
 use acequia_i18n::t;
 use freya::prelude::*;
 
 use super::dns::thousands;
-use super::{loaded, page, show_more};
+use super::{loaded, page};
 use crate::backend::{
     AdminRoles, BackendError, DNS_LIST_FILE_MAX, DNS_LIST_NAME_MAX, DNS_LIST_PRESETS,
-    DNS_LIST_URL_MAX, DnsAdmin, DnsGroup, DnsGroupFilter, DnsList, DnsListCategory, DnsListId,
-    DnsListPreset, DnsListProblem, DnsListSource, DnsListSpec, GroupId, GroupSummary, PickProblem,
-    PickedText, Submitted,
+    DNS_LIST_URL_MAX, DnsList, DnsListCategory, DnsListId, DnsListPreset, DnsListProblem,
+    DnsListSource, DnsListSpec, DnsRule, DnsRuleForm, PickProblem, PickedText, Submitted,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Banner, Btn, ChipItem, ChipTone, ConfirmDialog, DetailRow, DetailValue, EmptyState,
-    NavRow, PillTone, ResultEnd, ResultRow, SearchField, Segmented, Snack, StackHeader, TextField,
-    TileTone, Tone, Trailing, card, hint, keyed, rows, section, sentence, stack_bar, text,
+    NavRow, PillTone, ResultEnd, ResultRow, Segmented, Snack, StackHeader, TextField, TileTone,
+    Tone, Trailing, card, hint, keyed, rows, section, sentence, stack_bar, text,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::{PlatformHandle, use_platform};
-use crate::ui::store::{Store, detach, run, use_backend, use_load, use_pages, use_store};
+use crate::ui::store::{Store, detach, run, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Names all of a phone's lists may hold together; lists past it are left
 /// out there (`acequia_tunnel::BlocklistConfig::phone`).
-const PHONE_RULES: u64 = 1 << 20;
-
-/// Lists one group applies at most.
-const GROUP_LISTS: usize = acequia_core::control::admin::DNS_GROUP_LISTS_MAX;
+pub(super) const PHONE_RULES: u64 = 1 << 20;
 
 /// What the list form starts from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -44,7 +40,7 @@ pub enum ListStart {
     Edit(Box<DnsList>),
 }
 
-fn can_edit(store: Store) -> bool {
+pub(super) fn can_edit(store: Store) -> bool {
     store
         .status
         .read()
@@ -65,7 +61,7 @@ const fn category_icon(category: Option<DnsListCategory>) -> (IconName, TileTone
     }
 }
 
-fn list_icon(list: &DnsList) -> (IconName, TileTone) {
+pub(super) fn list_icon(list: &DnsList) -> (IconName, TileTone) {
     match &list.spec.source {
         DnsListSource::File { .. } => (IconName::Disk, TileTone::Neutral),
         DnsListSource::Url(_) => category_icon(list.category()),
@@ -130,7 +126,7 @@ fn problem_text(problem: DnsListProblem) -> &'static str {
 }
 
 /// How much it blocks and how fresh it is.
-fn state_text(list: &DnsList) -> String {
+pub(super) fn state_text(list: &DnsList) -> String {
     let (Some(rules), Some(changed)) = (list.rules, list.changed) else {
         return t!("dns-lists-downloading").to_owned();
     };
@@ -142,7 +138,7 @@ fn state_text(list: &DnsList) -> String {
 }
 
 /// Tells what came of a change; `done` is the text when it applied.
-fn told(store: Store, result: Result<Submitted, BackendError>, done: &str) -> bool {
+pub(super) fn told(store: Store, result: Result<Submitted, BackendError>, done: &str) -> bool {
     match result {
         Ok(Submitted::Applied { .. } | Submitted::Updated { .. }) => {
             store.bump();
@@ -207,38 +203,23 @@ fn pick(platform: &PlatformHandle, store: Store, mut picked: impl FnMut(PickedTe
     });
 }
 
-/// A17 Filtro DNS (admin): the lists, the profiles and what filters each
-/// group.
+/// The organization's block lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct DnsAdminScreen;
+pub struct DnsListsScreen;
 
-impl Component for DnsAdminScreen {
+impl Component for DnsListsScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let dns = use_load(|b| b.dns_profiles());
         let lists = use_load(|b| b.dns_lists());
-        let enforced = use_state(|| None::<bool>);
         let editor = can_edit(store);
-        let mut body = loaded(
+        let body = loaded(
             &lists.state.read(),
             p,
             move || lists.reload(),
             |found| list_section(found, editor, store, p),
         );
-        if lists.state.read().ready().is_some() {
-            body.extend(loaded(
-                &dns.state.read(),
-                p,
-                move || dns.reload(),
-                |d| {
-                    let mut out = group_section(d, editor, store, p);
-                    out.extend(settings_section(d, enforced, p));
-                    out
-                },
-            ));
-        }
-        let header = StackHeader::new(t!("admin-dns-filter"), store.back_action());
+        let header = StackHeader::new(t!("dns-lists-title"), store.back_action());
         page(
             if editor {
                 header.action(IconName::Plus, t!("dns-lists-add"), move || {
@@ -288,121 +269,20 @@ fn list_section(found: &[DnsList], editor: bool, store: Store, p: Palette) -> Ve
             if list.problem.is_some() {
                 chips = chips.child(ChipItem::new(t!("dns-lists-failing")).tone(ChipTone::Danger));
             }
-            if list.groups.is_empty() {
+            if list.used_by.is_empty() {
                 chips = chips.child(ChipItem::new(t!("dns-lists-unused")));
             }
-            for (_, group) in &list.groups {
-                chips = chips.child(ChipItem::new(group.clone()).tone(ChipTone::Filled));
+            for (_, rule) in &list.used_by {
+                chips = chips.child(ChipItem::new(rule.clone()).tone(ChipTone::Filled));
             }
             row = row.extra(chips);
             keyed(id.to_string(), row)
         })
         .collect();
     vec![
-        section(t!("dns-lists-title"), p).into_element(),
         rows(p, items).into_element(),
+        hint(t!("dns-lists-need-a-rule"), p).into_element(),
     ]
-}
-
-fn group_section(d: &DnsAdmin, editor: bool, store: Store, p: Palette) -> Vec<Element> {
-    let profiles: Vec<Element> = d
-        .profiles
-        .iter()
-        .map(|pr| {
-            let mut chips = rect()
-                .horizontal()
-                .content(Content::wrap_spacing(6.))
-                .spacing(6.)
-                .width(Size::fill())
-                .padding((4., 0., 0., 0.));
-            for (_, g) in &pr.groups {
-                chips = chips.child(ChipItem::new(g.clone()).tone(ChipTone::Filled));
-            }
-            let first = pr.groups.first().map(|(id, _)| *id);
-            ResultRow::new(IconName::Sliders, pr.name.clone(), pr.summary.clone())
-                .extra(chips)
-                .on_press(move || {
-                    if let Some(id) = first {
-                        store.go(Route::DnsGroup(id));
-                    }
-                })
-                .into_element()
-        })
-        .collect();
-    let mut groups: Vec<Element> = d
-        .groups
-        .iter()
-        .map(|g| {
-            let id = g.id;
-            let detail = if g.allowed > 0 {
-                t!(
-                    "admin-allowed",
-                    filter = g.filter,
-                    value = t!("count-domains", count = g.allowed)
-                )
-            } else {
-                g.filter.clone()
-            };
-            ResultRow::new(IconName::Users, g.name.clone(), detail)
-                .on_press(move || store.go(Route::DnsGroup(id)))
-                .into_element()
-        })
-        .collect();
-    let none = groups.is_empty();
-    if editor {
-        groups.push(
-            NavRow::new(IconName::Plus, t!("dns-lists-filter-group"))
-                .on_press(move || store.go(Route::PickDnsGroup))
-                .into_element(),
-        );
-    }
-    let mut out = Vec::new();
-    if !profiles.is_empty() {
-        out.push(section(t!("admin-profiles"), p).into_element());
-        out.push(rows(p, profiles).into_element());
-    }
-    out.push(section(t!("admin-by-group"), p).into_element());
-    if !groups.is_empty() {
-        out.push(rows(p, groups).into_element());
-    }
-    out.push(
-        hint(
-            if none {
-                t!("admin-no-group-filters-yet")
-            } else {
-                t!("admin-other-groups-filter-nothing")
-            },
-            p,
-        )
-        .into_element(),
-    );
-    out
-}
-
-/// What the organization decides for everyone, where it can be decided.
-fn settings_section(
-    d: &DnsAdmin,
-    mut enforced: State<Option<bool>>,
-    p: Palette,
-) -> Option<Element> {
-    let mut settings = Vec::new();
-    if let Some(waiting) = d.unblock_requests {
-        settings.push(
-            NavRow::new(IconName::Bell, t!("admin-unblock-requests"))
-                .trailing(Trailing::Badge(waiting))
-                .into_element(),
-        );
-    }
-    if let Some(saved) = d.enforced {
-        let on = enforced.read().unwrap_or(saved);
-        settings.push(
-            NavRow::new(IconName::Lock, t!("admin-require-filter-can-t-be-paused"))
-                .trailing(Trailing::Toggle { on, locked: false })
-                .on_press(move || enforced.set(Some(!on)))
-                .into_element(),
-        );
-    }
-    (!settings.is_empty()).then(|| rows(p, settings).into_element())
 }
 
 /// Agregar una lista: from an address, from a file, or a public one.
@@ -640,14 +520,14 @@ impl Component for DnsListFormScreen {
                     let done = if editing.is_some() {
                         t!("dns-lists-saved")
                     } else {
-                        t!("dns-lists-added-now-groups")
+                        t!("dns-lists-added-now-rule")
                     };
                     if told(store, result, done) {
                         let mut nav = store.nav;
                         nav.write().back_to(|r| {
                             matches!(
                                 (r, editing),
-                                (Route::DnsList(_), Some(_)) | (Route::DnsAdmin, None)
+                                (Route::DnsList(_), Some(_)) | (Route::DnsLists, None)
                             )
                         });
                     }
@@ -836,6 +716,7 @@ impl Component for DnsListScreen {
         let backend = use_backend();
         let id = self.id;
         let lists = use_load(|b| b.dns_lists());
+        let rules = use_load(|b| b.dns_rules());
         let mut confirm = use_state(|| false);
         let busy = use_state(|| false);
         let refreshing = use_state(|| false);
@@ -861,7 +742,13 @@ impl Component for DnsListScreen {
                 ],
                 Some(list) => {
                     let mut out = about(list, p);
-                    out.extend(applied_by(list, editor, store, p));
+                    out.extend(applied_by(
+                        list,
+                        rules.state.read().ready().map_or(&[], Vec::as_slice),
+                        editor,
+                        store,
+                        p,
+                    ));
                     if editor {
                         let start = ListStart::Edit(Box::new(list.clone()));
                         let mut actions = vec![
@@ -895,7 +782,7 @@ impl Component for DnsListScreen {
                                     .into_element(),
                             );
                         }
-                        let used = !list.groups.is_empty();
+                        let used = !list.used_by.is_empty();
                         actions.push(
                             NavRow::new(IconName::Trash, t!("dns-lists-delete"))
                                 .destructive()
@@ -929,7 +816,7 @@ impl Component for DnsListScreen {
                         confirm.set(false);
                         if told(store, result, t!("dns-lists-deleted")) {
                             let mut nav = store.nav;
-                            nav.write().back_to(|r| *r == Route::DnsAdmin);
+                            nav.write().back_to(|r| *r == Route::DnsLists);
                         }
                     });
                 }),
@@ -1004,27 +891,47 @@ fn host(url: &str) -> String {
     rest.split('/').next().unwrap_or(rest).to_owned()
 }
 
-/// The groups a list filters for.
-fn applied_by(list: &DnsList, editor: bool, store: Store, p: Palette) -> Vec<Element> {
+/// The rules that name a list.
+fn applied_by(
+    list: &DnsList,
+    rules: &[DnsRule],
+    editor: bool,
+    store: Store,
+    p: Palette,
+) -> Vec<Element> {
     let mut items: Vec<Element> = list
-        .groups
+        .used_by
         .iter()
         .map(|(id, name)| {
-            let id = *id;
-            NavRow::new(IconName::Users, name.clone())
-                .on_press(move || store.go(Route::DnsGroup(id)))
+            let rule = rules.iter().find(|rule| rule.id == *id).cloned();
+            let open = move || {
+                if let Some(rule) = &rule {
+                    store.dns.edit(rule);
+                    store.go(Route::DnsRule);
+                }
+            };
+            NavRow::new(IconName::Rules, name.clone())
+                .on_press(open)
                 .into_element()
         })
         .collect();
     let unused = items.is_empty();
     if editor {
+        let list = list.clone();
         items.push(
-            NavRow::new(IconName::Plus, t!("dns-lists-use-in-group"))
-                .on_press(move || store.go(Route::PickDnsGroup))
+            NavRow::new(IconName::Plus, t!("dns-lists-use-in-rule"))
+                .on_press(move || {
+                    store.dns.start(DnsRuleForm {
+                        name: list.spec.name.clone(),
+                        lists: vec![list.id],
+                        ..DnsRuleForm::default()
+                    });
+                    store.go(Route::DnsRule);
+                })
                 .into_element(),
         );
     }
-    let mut out = vec![section(t!("dns-lists-groups"), p).into_element()];
+    let mut out = vec![section(t!("dns-lists-rules"), p).into_element()];
     if !items.is_empty() {
         out.push(rows(p, items).into_element());
     }
@@ -1032,271 +939,4 @@ fn applied_by(list: &DnsList, editor: bool, store: Store, p: Palette) -> Vec<Ele
         out.push(hint(t!("dns-lists-unused-hint"), p).into_element());
     }
     out
-}
-
-/// P26 Filtro DNS de un grupo: which lists its devices apply.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct DnsGroupScreen {
-    pub id: GroupId,
-}
-
-impl Component for DnsGroupScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let backend = use_backend();
-        let id = self.id;
-        let group = use_load(move |b| b.dns_group(id));
-        // What the person changed; `None` shows what is saved.
-        let mut edited = use_state(|| None::<DnsGroupFilter>);
-        let busy = use_state(|| false);
-        let editor = can_edit(store);
-        let title = group.state.read().ready().map_or_else(
-            || t!("governance-dns-filter").to_owned(),
-            |g| t!("governance-dns-filter-2", group = g.group),
-        );
-        let body = loaded(
-            &group.state.read(),
-            p,
-            move || group.reload(),
-            |g| group_body(g, edited, editor, store, p),
-        );
-        let changed = group
-            .state
-            .read()
-            .ready()
-            .zip(edited.read().as_ref())
-            .is_some_and(|(g, new)| !same(&g.filter, new));
-        let bar = (editor && changed).then(|| {
-            stack_bar(
-                vec![
-                    Btn::new(t!("dns-lists-save"))
-                        .fill()
-                        .loading(*busy.read())
-                        .on_press(move || {
-                            let Some(filter) = edited.peek().clone() else {
-                                return;
-                            };
-                            run(busy, backend.set_dns_group(id, filter), move |result| {
-                                if told(store, result, t!("dns-lists-group-saved")) {
-                                    edited.set(None);
-                                    store.back();
-                                }
-                            });
-                        })
-                        .into_element(),
-                    Btn::new(t!("dns-lists-discard"))
-                        .ghost()
-                        .fill()
-                        .on_press(move || edited.set(None))
-                        .into_element(),
-                ],
-                p,
-            )
-            .into_element()
-        });
-        page(StackHeader::new(title, store.back_action()), body, bar)
-    }
-}
-
-/// Whether two filters block the same, whatever the order of their lists.
-fn same(a: &DnsGroupFilter, b: &DnsGroupFilter) -> bool {
-    a.block_doh == b.block_doh
-        && a.lists.len() == b.lists.len()
-        && a.lists.iter().all(|list| b.lists.contains(list))
-}
-
-fn group_body(
-    g: &DnsGroup,
-    mut edited: State<Option<DnsGroupFilter>>,
-    editor: bool,
-    store: Store,
-    p: Palette,
-) -> Vec<Element> {
-    let filter = edited.read().clone().unwrap_or_else(|| g.filter.clone());
-    let mut out = Vec::new();
-    if let Some(profile) = &g.profile {
-        out.push(
-            Banner::new(
-                Tone::Info,
-                t!("dns-lists-from-profile", profile = profile),
-                t!("dns-lists-leaves-profile"),
-            )
-            .into_element(),
-        );
-    }
-    out.push(section(t!("dns-lists-title"), p).into_element());
-    if g.lists.is_empty() {
-        let empty = EmptyState::new(
-            IconName::Filter,
-            t!("dns-lists-none"),
-            t!("dns-lists-none-body"),
-        );
-        out.push(
-            if editor {
-                empty.button(t!("dns-lists-add"), IconName::Plus, move || {
-                    store.go(Route::AddDnsList);
-                })
-            } else {
-                empty
-            }
-            .into_element(),
-        );
-    } else {
-        let items = g
-            .lists
-            .iter()
-            .map(|list| {
-                let id = list.id;
-                let on = filter.lists.contains(&id);
-                let (icon, tone) = list_icon(list);
-                let row = ResultRow::new(icon, list.spec.name.clone(), state_text(list)).tone(tone);
-                let row = if editor {
-                    let filter = filter.clone();
-                    row.end(ResultEnd::Toggle(on)).on_press(move || {
-                        let mut next = filter.clone();
-                        if on {
-                            next.lists.retain(|other| *other != id);
-                        } else if next.lists.len() >= GROUP_LISTS {
-                            store.snack(Snack::error(
-                                "dns-lists",
-                                t!("dns-lists-too-many", max = GROUP_LISTS),
-                            ));
-                            return;
-                        } else {
-                            next.lists.push(id);
-                        }
-                        edited.set(Some(next));
-                    })
-                } else {
-                    row.end(ResultEnd::Check(on)).dimmed(!on)
-                };
-                keyed(id.to_string(), row)
-            })
-            .collect();
-        out.push(rows(p, items).into_element());
-        let total: u64 = g
-            .lists
-            .iter()
-            .filter(|list| filter.lists.contains(&list.id))
-            .filter_map(|list| list.rules)
-            .sum();
-        if total > PHONE_RULES {
-            out.push(hint(t!("dns-lists-too-big-for-phones"), p).into_element());
-        }
-    }
-    let doh = filter.block_doh;
-    let lock = NavRow::new(IconName::Lock, t!("dns-lists-block-doh")).trailing(Trailing::Toggle {
-        on: doh,
-        locked: !editor,
-    });
-    out.push(
-        rows(
-            p,
-            vec![
-                if editor {
-                    lock.on_press(move || {
-                        let mut next = filter.clone();
-                        next.block_doh = !doh;
-                        edited.set(Some(next));
-                    })
-                } else {
-                    lock
-                }
-                .into_element(),
-            ],
-        )
-        .into_element(),
-    );
-    out.push(hint(t!("dns-lists-block-doh-hint"), p).into_element());
-    if !g.allowed.is_empty() {
-        out.push(section(t!("governance-always-allowed-domains"), p).into_element());
-        out.push(
-            rows(
-                p,
-                g.allowed
-                    .iter()
-                    .map(|domain| {
-                        ResultRow::new(IconName::Check, domain.clone(), "")
-                            .tone(TileTone::Success)
-                            .end(ResultEnd::Nothing)
-                            .into_element()
-                    })
-                    .collect(),
-            )
-            .into_element(),
-        );
-    }
-    out.push(
-        Banner::new(
-            Tone::Info,
-            t!("governance-if-device-is-in-several-groups"),
-            t!("governance-it-gets-all-of-their-filters"),
-        )
-        .into_element(),
-    );
-    out
-}
-
-/// The group to filter.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct PickDnsGroupScreen;
-
-impl Component for PickDnsGroupScreen {
-    fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
-        let store = use_store();
-        let query = use_state(String::new);
-        let groups = use_pages(move |b, shown: &[GroupSummary]| {
-            b.groups(query.read().clone(), shown.last().map(|g| g.id))
-        });
-        let mut body = vec![SearchField::new(query, t!("invites-search-groups")).into_element()];
-        body.extend(loaded(
-            &groups.state.read(),
-            p,
-            move || groups.reload(),
-            |list| {
-                if list.items.is_empty() {
-                    return vec![
-                        EmptyState::new(
-                            IconName::Search,
-                            t!("admin-nothing-matches", read = query.read()),
-                            t!("admin-try-another-name"),
-                        )
-                        .into_element(),
-                    ];
-                }
-                let items = list
-                    .items
-                    .iter()
-                    .map(|g| {
-                        let id = g.id;
-                        keyed(
-                            id.0,
-                            ResultRow::new(
-                                IconName::Users,
-                                g.name.clone(),
-                                sentence(&[
-                                    t!("count-people", count = g.people),
-                                    t!("count-devices", count = g.devices),
-                                ]),
-                            )
-                            .on_press(move || {
-                                store.back();
-                                store.go(Route::DnsGroup(id));
-                            }),
-                        )
-                    })
-                    .collect();
-                let mut out = vec![rows(p, items).into_element()];
-                out.extend(show_more(groups));
-                out
-            },
-        ));
-        page(
-            StackHeader::new(t!("dns-lists-choose-group"), store.back_action()),
-            body,
-            None,
-        )
-    }
 }

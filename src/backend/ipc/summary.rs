@@ -13,6 +13,13 @@ use super::state::Directory;
 /// Names of rules by id, for changes that only carry the id.
 pub(super) type RuleNames = HashMap<RuleId, String>;
 
+/// The name in the coordinator's summary of a change that carries only an
+/// id: what follows `verb`, without the full stop.
+fn named<'a>(summary: &'a str, verb: &str) -> &'a str {
+    let name = summary.strip_prefix(verb).unwrap_or(summary);
+    name.strip_suffix('.').unwrap_or(name)
+}
+
 /// The Spanish summary of `change`; `fallback` (the coordinator's) when
 /// none fits.
 pub(super) fn describe(
@@ -63,6 +70,24 @@ pub(super) fn describe(
                 count = u64::try_from(domains.len()).unwrap_or(u64::MAX)
             ),
             value2 = dir.group_name(*group)
+        ),
+        Change::DnsRuleCreate(rule) => t!("backend-added-dns-rule", rule = rule.name),
+        // As with lists.
+        Change::DnsRuleUpdate { rule, .. } if fallback.starts_with("Added ") => {
+            t!("backend-added-dns-rule", rule = rule.name)
+        }
+        Change::DnsRuleUpdate { rule, .. } => t!("backend-edited-dns-rule", rule = rule.name),
+        Change::DnsRuleDelete { .. } => t!(
+            "backend-deleted-dns-rule",
+            rule = named(fallback, "Deleted the DNS rule ")
+        ),
+        Change::DnsRuleEnable { enabled: true, .. } => t!(
+            "backend-turned-on-dns-rule",
+            rule = named(fallback, "Turned on the DNS rule ")
+        ),
+        Change::DnsRuleEnable { enabled: false, .. } => t!(
+            "backend-turned-off-dns-rule",
+            rule = named(fallback, "Turned off the DNS rule ")
         ),
         Change::DnsListCreate(list) => t!("backend-added-dns-list", list = list.name),
         // Stored like rule creations: only the coordinator's own summary
