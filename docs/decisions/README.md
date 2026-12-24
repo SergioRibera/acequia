@@ -24,7 +24,7 @@ topic you are about to change.
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 11 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 21 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 8 |
-| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 11 |
+| [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
 ## How to append
@@ -318,6 +318,7 @@ In each table, oldest first.
 | 2026-12-22 | [Update notices and automatic installs](releases.md#12-22-updates) |
 | 2026-12-22 | [Container images of the coordinator and the node, from Nix](releases.md#12-22-container-images) |
 | 2026-12-23 | [The public update key comes from the build's environment](releases.md#12-23-update-key-from-the-environment) |
+| 2026-12-23 | [A NixOS module of the client](releases.md#12-23-nixos-module) |
 
 ### Rejected paths
 

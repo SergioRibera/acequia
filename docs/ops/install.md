@@ -66,6 +66,46 @@ keys, which nothing can recreate. Delete them by hand to start over
 (`/var/lib/private/acequia-coordinator` holds the coordinator's, behind
 the `/var/lib/acequia-coordinator` link systemd makes for `DynamicUser`).
 
+### NixOS
+
+The flake has a module for the client, app included:
+
+```nix
+{
+  inputs.acequia.url = "github:SergioRibera/acequia/v0.1.0";
+
+  outputs = { nixpkgs, acequia, ... }: {
+    nixosConfigurations.laptop = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        acequia.nixosModules.default
+        {
+          services.acequia.enable = true;
+          # Reachable from the network as the organization's rules say.
+          services.acequia.trustInterface = true;
+        }
+      ];
+    };
+  };
+}
+```
+
+- `trustInterface` is off by default: the NixOS firewall then blocks what
+  other devices start, whatever the rules allow, except on ports it already
+  opens.
+- `settings` is the service's `config.toml` ([configuration.md](configuration.md)).
+  It ends in the Nix store, readable by everybody on the machine.
+- On a server, `package = acequia.packages.${system}.acequia-node` leaves the
+  app out.
+- It builds from source the first time. New versions come from updating the
+  flake's input; `acequia update` does not install anything here.
+- The module sets `networking.firewall.checkReversePath` to `"loose"` unless
+  you set it: exit nodes need it.
+
+There is no module for the coordinator: run its [container](containers.md).
+`nix build .#checks.x86_64-linux.nixos-module` tries the module in virtual
+machines.
+
 ### Supported distributions
 
 The Linux packages need **glibc 2.35 or newer** and declare it

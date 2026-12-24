@@ -585,6 +585,14 @@
           # (scripts/glibc-floor.sh), besides nix-bundle-app's own check
           # while bundling.
           checks = lib.optionalAttrs (packageTestBundles ? package-test-bundles) {
+            # The NixOS module, in virtual machines.
+            nixos-module = import ./nix/module-test.nix {
+              inherit pkgs;
+              module = self.nixosModules.default;
+              coordinator = products.server.wrapped;
+              node = products.node.wrapped;
+            };
+
             glibc-floor =
               pkgs.runCommand "acequia-glibc-floor"
                 {
@@ -749,5 +757,9 @@
 
           formatter = pkgs.nixfmt-rfc-style;
         }
-      );
+      )
+    // {
+      # The client on NixOS: `services.acequia.enable = true`.
+      nixosModules.default = import ./nix/module.nix self;
+    };
 }

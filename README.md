@@ -127,6 +127,7 @@ images](docs/ops/containers.md).
 | Platform | Status |
 |---|---|
 | Linux (x86_64, aarch64) | **Supported**: `.deb`, `.rpm` and Arch packages |
+| NixOS | **Supported**: a [module](docs/ops/install.md#nixos) of the flake |
 | Android | **Supported**: APK |
 | macOS (Apple silicon) | **Preview**: it builds, but has never been run. Unsigned |
 | Windows (x86_64) | **Preview**: it builds, but has never been run. Unsigned |
