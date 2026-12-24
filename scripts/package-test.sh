@@ -160,6 +160,13 @@ EOF
 container=""
 run() { "$engine" exec "$container" sh -c "$*"; }
 
+# Whether command $1 succeeds and prints a line matching $2. Not a pipe:
+# `grep -q` leaves at the first match, and a command still writing then fails.
+prints() {
+  local out
+  out="$(run "$1")" && grep -q "$2" <<<"$out"
+}
+
 start_container() {
   # A terminal: systemd 26x exits at once without one.
   "$engine" run -d -t --name "$container" "${run_flags[@]}" --tmpfs /tmp \
@@ -270,12 +277,12 @@ test_coordinator() {
   log "$distro: coordinator install"
   pm_install "coordinator-$format.$ext"
   wait_active "$unit"
-  run "acequia-coordinator --version" | grep -q '^acequia-coordinator ' || fail "acequia-coordinator --version"
+  prints "acequia-coordinator --version" '^acequia-coordinator ' || fail "acequia-coordinator --version"
   wait_file "$state/setup-link"
   [ "$(run "stat -L -c %a $state/setup-link")" = 600 ] || fail "setup-link is not owner-only"
   [ "$(run "stat -L -c %a $state/org.key")" = 600 ] || fail "org.key is not owner-only"
-  run "$cli setup-link" | grep -q . || fail "setup-link printed nothing"
-  run "$cli org" | grep -q acequia.internal || fail "the first start did not create the organization"
+  prints "$cli setup-link" . || fail "setup-link printed nothing"
+  prints "$cli org" acequia.internal || fail "the first start did not create the organization"
   run "printf 'log = \"info\"\n' > $config"
   run "systemctl restart $unit"
   wait_active "$unit"
@@ -287,7 +294,7 @@ test_coordinator() {
   [ "$(pm_version $pkg)" = "$next_version" ] || fail "version after upgrade: $(pm_version $pkg)"
   wait_active "$unit"
   [ "$(fingerprint "$paths")" = "$before" ] || fail "the upgrade changed the coordinator's state or config"
-  run "$cli org" | grep -q acequia.internal || fail "the organization is gone after the upgrade"
+  prints "$cli org" acequia.internal || fail "the organization is gone after the upgrade"
 
   log "$distro: coordinator removal"
   pm_remove "$pkg"
@@ -309,7 +316,7 @@ test_client_service() {
   log "$distro: $product install"
   pm_install "$product-$format.$ext"
   wait_active "$unit"
-  run "acequia --version" | grep -q '^acequia ' || fail "acequia --version"
+  prints "acequia --version" '^acequia ' || fail "acequia --version"
   # The CLI reaches the service over its IPC endpoint.
   run "acequia status" >/dev/null || fail "acequia status cannot reach the service"
   run "test -d $state" || fail "no state directory"
