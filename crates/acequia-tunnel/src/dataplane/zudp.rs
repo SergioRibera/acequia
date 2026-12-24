@@ -40,8 +40,9 @@
 //! off per peer.
 //!
 //! Endpoints the node reports are its data-plane port on the address its
-//! routing table uses towards the coordinator; addresses behind NAT are
-//! found by the relay's introductions.
+//! routing table uses towards the coordinator, after the public one of
+//! [`ZudpSettings::public_endpoint`]; addresses behind NAT are found by the
+//! relay's introductions.
 //!
 //! # Keys that are replaced
 //!
@@ -140,6 +141,10 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 pub struct ZudpSettings {
     /// UDP port (0: any free port).
     pub port: u16,
+    /// Address peers reach the port at when no interface has it: a port
+    /// published by a container engine or forwarded by a router. Reported
+    /// before the interfaces' addresses.
+    pub public_endpoint: Option<SocketAddr>,
     /// Small receive buffers (about 0.1 MiB instead of 1.3 MiB, no UDP
     /// GRO), for memory-limited processes; more CPU per datagram under
     /// load.
@@ -160,6 +165,7 @@ impl Default for ZudpSettings {
     fn default() -> Self {
         Self {
             port: 0,
+            public_endpoint: None,
             compact: false,
             decrypt_threads: None,
             handshake_timeout: Duration::from_secs(2),
@@ -1404,8 +1410,13 @@ impl DataPlane for ZudpDataPlane {
     /// interfaces cannot be listed. While the node's key is being replaced
     /// the addresses of the socket with the new one come first.
     fn local_endpoints(&self, io: &ZudpIo) -> Vec<SocketAddr> {
-        let mut endpoints: Vec<SocketAddr> =
-            io.ends().all().flat_map(|end| endpoints(end)).collect();
+        let ends = io.ends();
+        let mut endpoints: Vec<SocketAddr> = self
+            .settings
+            .public_endpoint
+            .into_iter()
+            .chain(ends.all().flat_map(|end| endpoints(end)))
+            .collect();
         endpoints.truncate(MAX_LOCAL_ENDPOINTS);
         endpoints
     }

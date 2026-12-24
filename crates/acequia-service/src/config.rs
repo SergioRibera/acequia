@@ -50,6 +50,9 @@
 //! [dataplane]
 //! # UDP port of the encrypted data plane; 0 picks a free one.
 //! port = 0
+//! # Public address of that port when this host does not have it: published
+//! # by a container engine or forwarded by a router. Needs `port`.
+//! # public_endpoint = "203.0.113.7:7449"
 //! # Small receive buffers (about 0.1 MiB, no UDP GRO) for memory-limited
 //! # hosts, at some CPU cost under load.
 //! compact_buffers = false
@@ -228,6 +231,9 @@ pub struct ExitConfig {
 pub struct DataPlaneConfig {
     /// UDP port; 0 (default) picks a free one.
     pub port: Option<u16>,
+    /// Public address of that port, when it is published by a container
+    /// engine or forwarded by a router. Default: none.
+    pub public_endpoint: Option<SocketAddr>,
     /// Small receive buffers for memory-limited hosts. Default: false.
     pub compact_buffers: Option<bool>,
     /// Threads decrypting large receive batches, 1 to 64. Default: one per
@@ -712,6 +718,16 @@ impl DataPlaneConfig {
                     })
             })
             .transpose()?;
+        let port = self.port.unwrap_or(0);
+        if let Some(public) = self.public_endpoint {
+            // Nothing can be published towards a port picked at each start.
+            if port == 0 || public.port() == 0 || public.ip().is_unspecified() {
+                return Err(ConfigError::OutOfRange {
+                    key: "dataplane.public_endpoint",
+                    expected: "an address and port, with dataplane.port set",
+                });
+            }
+        }
         let defaults = ZudpSettings::default();
         let keepalive = match self.keepalive_secs {
             None => defaults.keepalive,
@@ -724,7 +740,8 @@ impl DataPlaneConfig {
             }
         };
         Ok(ZudpSettings {
-            port: self.port.unwrap_or(0),
+            port,
+            public_endpoint: self.public_endpoint,
             compact: self.compact_buffers.unwrap_or(false),
             decrypt_threads,
             keepalive,
@@ -811,6 +828,38 @@ mod tests {
         ));
         assert!(enabled.resolve_on(true).unwrap().enabled);
         assert!(!ExitConfig::default().resolve_on(false).unwrap().enabled);
+    }
+
+    #[test]
+    fn a_public_endpoint_needs_a_fixed_port() {
+        let with = |port, public: &str| {
+            DataPlaneConfig {
+                port,
+                public_endpoint: Some(public.parse().unwrap()),
+                ..DataPlaneConfig::default()
+            }
+            .resolve()
+        };
+        let settings = with(Some(7449), "203.0.113.7:7449").unwrap();
+        assert_eq!(settings.port, 7449);
+        assert_eq!(
+            settings.public_endpoint,
+            Some("203.0.113.7:7449".parse().unwrap())
+        );
+        for (port, public) in [
+            (None, "203.0.113.7:7449"),
+            (Some(0), "203.0.113.7:7449"),
+            (Some(7449), "203.0.113.7:0"),
+            (Some(7449), "0.0.0.0:7449"),
+        ] {
+            assert!(matches!(
+                with(port, public),
+                Err(ConfigError::OutOfRange {
+                    key: "dataplane.public_endpoint",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

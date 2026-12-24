@@ -565,3 +565,17 @@ async fn a_configured_port_is_kept_across_a_key_change() {
     until("the port is back", || io.port() == port).await;
     until("one socket is left", || !io.replacing()).await;
 }
+
+/// A published port is reported first, next to the addresses the host has.
+#[tokio::test]
+async fn the_public_endpoint_is_reported_first() {
+    let public: SocketAddr = "203.0.113.7:7449".parse().unwrap();
+    let published = ZudpDataPlane::new(ZudpSettings {
+        public_endpoint: Some(public),
+        ..ZudpSettings::default()
+    });
+    let at = node(&published, 1).await;
+    let reported = published.local_endpoints(&at.io);
+    assert_eq!(reported.first(), Some(&public));
+    assert_eq!(reported[1..], plane().local_endpoints(&at.io));
+}

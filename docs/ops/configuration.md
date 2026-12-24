@@ -213,6 +213,7 @@ the app.
 | `ipc.directory` | istmo's (`/run/istmo` on Linux) | `ACEQUIA_SERVICE_IPC__DIRECTORY` | Directory of the IPC socket (Unix). The command line then needs `--socket-dir`. |
 | `peers.outbound_budget` | `20000` (desktop and servers) | `ACEQUIA_SERVICE_PEERS__OUTBOUND_BUDGET` | Peers accepted in the netmap ahead of time; beyond it peers are looked up on demand. |
 | `dataplane.port` | `0` (any free port) | `ACEQUIA_SERVICE_DATAPLANE__PORT` | UDP port of the encrypted data plane. Fix it to open it in a firewall. |
+| `dataplane.public_endpoint` | none | `ACEQUIA_SERVICE_DATAPLANE__PUBLIC_ENDPOINT` | Public address (`ip:port`) of that port when the host does not have it: published by a container engine or forwarded by a router. Needs `dataplane.port`. |
 | `dataplane.compact_buffers` | `false` | `ACEQUIA_SERVICE_DATAPLANE__COMPACT_BUFFERS` | Small receive buffers (about 0.1 MiB, no UDP GRO) for small hosts. |
 | `dataplane.decrypt_threads` | one per core, up to 4 | `ACEQUIA_SERVICE_DATAPLANE__DECRYPT_THREADS` | 1 to 64. |
 | `dataplane.keepalive_secs` | `10` | `ACEQUIA_SERVICE_DATAPLANE__KEEPALIVE_SECS` | Keepalive of idle sessions (1 to 600); a peer silent for three is dropped. A path that carries traffic counts as dead after 3 s without an answer, whatever this says. |

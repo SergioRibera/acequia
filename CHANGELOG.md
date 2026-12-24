@@ -10,11 +10,16 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
 ### Added
 
 - First steps for the owner of a new organization, at the top of Admin: link
   the account, create the first rule, add another device. Each step is marked
   when it is done, and the guide goes with the last one or when hidden.
+- A node behind a published or forwarded port says so with
+  `dataplane.public_endpoint`, and devices reach it directly instead of through
+  the relay: containers, routers.
 
 ### Fixed
 

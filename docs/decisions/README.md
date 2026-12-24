@@ -17,7 +17,7 @@ topic you are about to change.
 | [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 21 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 20 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 27 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 28 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 10 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
@@ -201,6 +201,7 @@ In each table, oldest first.
 | 2026-12-23 | [The relay joins a dial after 250 ms, and a dead path is noticed in seconds](data-plane.md#12-23-the-relay-joins-a-dial-after-250-ms) |
 | 2026-12-23 | [A full link queues on the device, one queue per connection](data-plane.md#12-23-a-full-link-queues-on-the-device) |
 | 2026-12-24 | [An introduction goes one way; the peer that connected in still asks for its own](data-plane.md#12-24-an-introduction-goes-one-way) |
+| 2026-12-24 | [A node can be told its public address](data-plane.md#12-24-a-node-can-be-told-its-public-address) |
 
 ### Exit nodes
 

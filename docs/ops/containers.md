@@ -15,7 +15,7 @@ Kubernetes and aarch64 have not been tried.
 | `ghcr.io/sergioribera/acequia-coordinator` | 38 MB | uid 65532 | a volume, its UDP ports |
 | `ghcr.io/sergioribera/acequia-node` | 32 MB | root in the container | a volume, `NET_ADMIN`, `/dev/net/tun` |
 
-Tags are versions (`0.1.0`) and `latest`, the newest stable one. Name a
+Tags are versions (`0.1.1`) and `latest`, the newest stable one. Name a
 version in production.
 
 ## Coordinator
@@ -23,7 +23,7 @@ version in production.
 ```yaml
 services:
   coordinator:
-    image: ghcr.io/sergioribera/acequia-coordinator:0.1.0
+    image: ghcr.io/sergioribera/acequia-coordinator:0.1.1
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
@@ -65,7 +65,7 @@ reached from another container; publish it only through the TLS proxy
 ```yaml
 services:
   node:
-    image: ghcr.io/sergioribera/acequia-node:0.1.0
+    image: ghcr.io/sergioribera/acequia-node:0.1.1
     restart: unless-stopped
     cap_drop: [ALL]
     cap_add: [NET_ADMIN]
@@ -107,6 +107,17 @@ forwarding on:
       net.ipv6.conf.all.forwarding: "1"
 ```
 
+Other devices reach a container directly only through a published port, whose
+public address it cannot see. Without this, its traffic goes through the
+coordinator's relay and counts against the relay's budgets:
+
+```yaml
+    ports: ["7449:7449/udp"]
+    environment:
+      ACEQUIA_SERVICE_DATAPLANE__PORT: "7449"
+      ACEQUIA_SERVICE_DATAPLANE__PUBLIC_ENDPOINT: "203.0.113.7:7449"
+```
+
 Then `acequia exit advertise --region <label>` in the container and
 approve it as for any other node.
 
@@ -119,7 +130,7 @@ only tells about new versions here: a container is replaced, not updated.
 ## Checking an image
 
 ```sh
-gh attestation verify oci://ghcr.io/sergioribera/acequia-node:0.1.0 --repo SergioRibera/acequia
+gh attestation verify oci://ghcr.io/sergioribera/acequia-node:0.1.1 --repo SergioRibera/acequia
 ```
 
 As for the other files of a release ([verify-release.md](verify-release.md)),
