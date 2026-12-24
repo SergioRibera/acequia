@@ -104,7 +104,13 @@ fn a_member_without_an_account_links_one() {
 /// marked when it is done, and hiding them lasts.
 #[test]
 fn a_new_owner_is_guided() {
-    let start = || Harness::with(admin(Route::Admin), |b| b.with_world(|w| w.just_set_up()));
+    let start = || {
+        Harness::with(admin(Route::Admin), |b| {
+            b.with_world(|w| {
+                w.just_set_up();
+            });
+        })
+    };
     let mut h = start();
     for step in [
         "Primeros pasos",
