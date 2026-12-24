@@ -39,10 +39,13 @@
 //! towards the node are used for replies as they are. Failed dials back
 //! off per peer.
 //!
-//! Endpoints the node reports are its data-plane port on the address its
-//! routing table uses towards the coordinator, after the public one of
-//! [`ZudpSettings::public_endpoint`]; addresses behind NAT are found by the
-//! relay's introductions.
+//! The socket serves IPv4 and IPv6 at once, whichever the coordinator is
+//! reached over: behind a carrier's NAT the IPv4 way often only exists
+//! through the relay, while both ends have an IPv6 address of their own.
+//! Endpoints the node reports are its data-plane port on its interfaces'
+//! addresses, or on phones on the ones its routing table uses towards the
+//! internet, after the public one of [`ZudpSettings::public_endpoint`];
+//! addresses behind NAT are found by the relay's introductions.
 //!
 //! # Keys that are replaced
 //!
@@ -123,6 +126,15 @@ const RELAY_RETRY_MAX: Duration = Duration::from_secs(30);
 /// How long [`DataPlane::reapply_socket_hook`] waits for the receive pump
 /// to run the hook on the live socket.
 const REAPPLY_WAIT: Duration = Duration::from_secs(1);
+
+/// Where the data socket binds: every address of both families.
+const UNSPECIFIED_BOTH: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+/// Addresses of the documentation ranges, for asking the routing table
+/// which source it uses towards the internet: nothing is sent there.
+const INTERNET: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+];
 
 /// How long a peer's old key still counts once its new one has a session.
 const RETIRING_SOON: Duration = Duration::from_secs(5);
@@ -830,7 +842,7 @@ fn dialable(endpoint: SocketAddr, bind: IpAddr) -> bool {
         && !ip.is_unspecified()
         && !ip.is_multicast()
         && !matches!(ip, IpAddr::V4(v4) if v4.is_broadcast())
-        && (bind.is_unspecified() || bind.is_ipv4() == ip.is_ipv4())
+        && (bind == UNSPECIFIED_BOTH || bind.is_ipv4() == ip.is_ipv4())
 }
 
 /// The receive side: only one pump reads at a time.
@@ -1402,12 +1414,12 @@ impl DataPlane for ZudpDataPlane {
         async move { io.rotate(&keypair, overlap).await }
     }
 
-    /// Every usable address of the host's interfaces in the socket's
-    /// family (istmo's endpoint candidates: up, not loopback, not this
+    /// Every usable address of the host's interfaces, of both families in
+    /// turns (istmo's endpoint candidates: up, not loopback, not this
     /// process's tunnel, global before private), read anew on each call:
-    /// the daemon asks after every network change. The source address the
-    /// routing table picks towards the coordinator stands in when the
-    /// interfaces cannot be listed. While the node's key is being replaced
+    /// the daemon asks after every network change. The source addresses the
+    /// routing table picks towards the coordinator and the internet stand
+    /// in when the interfaces cannot be listed. While the node's key is being replaced
     /// the addresses of the socket with the new one come first.
     fn local_endpoints(&self, io: &ZudpIo) -> Vec<SocketAddr> {
         let ends = io.ends();
@@ -1614,9 +1626,32 @@ fn endpoints(shared: &Shared) -> Vec<SocketAddr> {
     if let Some(endpoints) = interface_endpoints(shared.bind, shared.port) {
         return endpoints;
     }
-    route_source(shared.coordinator, shared.socket_hook.as_ref())
-        .map(|ip| vec![SocketAddr::new(ip, shared.port)])
-        .unwrap_or_default()
+    let hook = shared.socket_hook.as_ref();
+    let towards_internet = INTERNET
+        .into_iter()
+        .filter(|ip| shared.bind == UNSPECIFIED_BOTH || shared.bind.is_ipv4() == ip.is_ipv4())
+        .map(|ip| SocketAddr::new(ip, shared.port));
+    let mut found: Vec<SocketAddr> = std::iter::once(shared.coordinator)
+        .chain(towards_internet)
+        .filter_map(|target| route_source(target, hook))
+        .filter(|ip| !ip.is_loopback() || shared.coordinator.ip().is_loopback())
+        .map(|ip| SocketAddr::new(ip, shared.port))
+        .collect();
+    let mut seen = HashSet::new();
+    found.retain(|endpoint| seen.insert(*endpoint));
+    by_turns(found)
+}
+
+/// `endpoints` with the families taking turns, IPv4 first: a peer tries the
+/// first few, and neither family should fill them.
+fn by_turns(endpoints: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let (v4, v6): (Vec<_>, Vec<_>) = endpoints.into_iter().partition(SocketAddr::is_ipv4);
+    let longest = v4.len().max(v6.len());
+    (0..longest)
+        .flat_map(|at| [v4.get(at), v6.get(at)])
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// The source address the routing table picks towards `target` (no packet
@@ -1640,8 +1675,26 @@ fn route_source(target: SocketAddr, hook: Option<&SocketHook>) -> Option<IpAddr>
     (!ip.is_unspecified()).then_some(ip)
 }
 
-/// Opens a socket with `keypair` on `port` (0: any).
+/// Opens a socket with `keypair` on `port` (0: any), for IPv4 and IPv6; in
+/// the coordinator's family alone where the system has no IPv6.
 async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<End, PacketIoError> {
+    match open_at(binding, keypair, UNSPECIFIED_BOTH, port).await {
+        Err(error) if binding.coordinator.is_ipv4() => {
+            let end = open_at(binding, keypair, Ipv4Addr::UNSPECIFIED.into(), port).await?;
+            tracing::info!(%error, "no IPv6 on this system; the data plane is on IPv4 alone");
+            Ok(end)
+        }
+        outcome => outcome,
+    }
+}
+
+/// Opens a socket bound to `bind`.
+async fn open_at(
+    binding: &Binding,
+    keypair: &StaticKeypair,
+    bind: IpAddr,
+    port: u16,
+) -> Result<End, PacketIoError> {
     let Binding {
         settings,
         coordinator,
@@ -1649,11 +1702,6 @@ async fn open(binding: &Binding, keypair: &StaticKeypair, port: u16) -> Result<E
         stats,
         endpoints_changed: _,
     } = binding.clone();
-    let bind: IpAddr = if coordinator.is_ipv4() {
-        Ipv4Addr::UNSPECIFIED.into()
-    } else {
-        Ipv6Addr::UNSPECIFIED.into()
-    };
     let mut builder = Zudp::default()
         .bind_ip(bind)
         .port(port)
@@ -1839,7 +1887,7 @@ async fn keep_relay(shared: Arc<Shared>, mut target: watch::Receiver<Option<Rela
 }
 
 /// The data-plane port on every usable interface address of the socket's
-/// family (istmo's endpoint candidates: global before private, no
+/// families (istmo's endpoint candidates: global before private, no
 /// link-local, not the tunnel); `None` when the interfaces cannot be
 /// listed or none qualifies. Android and iOS have no interface listing;
 /// the route's source stands in there.
@@ -1848,7 +1896,7 @@ fn interface_endpoints(bind: IpAddr, port: u16) -> Option<Vec<SocketAddr>> {
     use istmo_vpn::desktop::{CandidateFilter, NetworkInterfaces};
 
     let filter = CandidateFilter::default()
-        .ipv4(bind.is_ipv4())
+        .ipv4(bind == UNSPECIFIED_BOTH || bind.is_ipv4())
         .ipv6(bind.is_ipv6());
     match NetworkInterfaces::snapshot() {
         Ok(interfaces) => {
@@ -1858,6 +1906,7 @@ fn interface_endpoints(bind: IpAddr, port: u16) -> Option<Vec<SocketAddr>> {
                 .map(|candidate| candidate.socket_addr(port))
                 .collect();
             endpoints.dedup();
+            let mut endpoints = by_turns(endpoints);
             endpoints.truncate(MAX_LOCAL_ENDPOINTS);
             (!endpoints.is_empty()).then_some(endpoints)
         }
@@ -1865,5 +1914,39 @@ fn interface_endpoints(bind: IpAddr, port: u16) -> Option<Vec<SocketAddr>> {
             tracing::debug!(%error, "cannot list interfaces; reporting the route's source");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_take_turns_by_family() {
+        let at = |text: &str| -> SocketAddr { text.parse().unwrap() };
+        let sorted = by_turns(vec![
+            at("[2a0f::1]:9"),
+            at("[2a0f::2]:9"),
+            at("[2a0f::3]:9"),
+            at("192.0.2.1:9"),
+        ]);
+        assert_eq!(
+            sorted,
+            [
+                at("192.0.2.1:9"),
+                at("[2a0f::1]:9"),
+                at("[2a0f::2]:9"),
+                at("[2a0f::3]:9"),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_socket_of_both_families_dials_both() {
+        let v4: SocketAddr = "192.0.2.1:9".parse().unwrap();
+        let v6: SocketAddr = "[2a0f::1]:9".parse().unwrap();
+        assert!(dialable(v4, UNSPECIFIED_BOTH) && dialable(v6, UNSPECIFIED_BOTH));
+        let ipv4_alone = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        assert!(dialable(v4, ipv4_alone) && !dialable(v6, ipv4_alone));
     }
 }

@@ -35,7 +35,7 @@ istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "
 istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
 istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "085fe6b88d68f438cd119c6a5c54c738b8f18ddb" }
-zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "444b73cfc772a3fecea67ed364b984949fd75ef9" }
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "678907a25a9dd0926cb6c1c9fbfc1065ee2b4734" }
 
 [profile.release]
 debug = 1

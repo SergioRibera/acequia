@@ -611,3 +611,102 @@ async fn each_side_opens_connections_whoever_talked_first() {
     beta.kill();
     control.stop().await;
 }
+
+/// Two devices whose IPv4 way is only the relay (a carrier's NAT) and that
+/// both have IPv6 talk directly over it, though the coordinator is on IPv4;
+/// without IPv6 the relay carries them again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn ipv6_is_the_direct_way_when_ipv4_has_none() {
+    const ALPHA_V6: &str = "2a0f:aaaa:1::2/64";
+    const BETA_V6: &str = "2a0f:aaaa:2::2/64";
+    let dir = tempfile::tempdir().unwrap();
+    run("ip", &["link", "set", "lo", "up"]);
+    run(
+        "ip",
+        &["addr", "replace", &format!("{COORDINATOR}/32"), "dev", "lo"],
+    );
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1").unwrap();
+    let forwarding = |program: &str, action: &str| {
+        run(
+            program,
+            &[action, "FORWARD", "-i", "v7o", "-o", "v8o", "-j", "DROP"],
+        );
+        run(
+            program,
+            &[action, "FORWARD", "-i", "v8o", "-o", "v7o", "-j", "DROP"],
+        );
+    };
+    let control = Control::start(dir.path()).await;
+    let alpha = Node::start("alpha", 7, &control);
+    let beta = Node::start("beta", 8, &control);
+    for (node, n, address) in [(&alpha, 7, ALPHA_V6), (&beta, 8, BETA_V6)] {
+        let gateway = address.replace("::2/64", "::1");
+        let (outer, inner) = (format!("v{n}o"), format!("v{n}n"));
+        run(
+            "ip",
+            &[
+                "addr",
+                "add",
+                &format!("{gateway}/64"),
+                "dev",
+                &outer,
+                "nodad",
+            ],
+        );
+        in_ns(
+            node.pid,
+            &["ip", "addr", "add", address, "dev", &inner, "nodad"],
+        );
+        in_ns(
+            node.pid,
+            &["ip", "-6", "route", "add", "default", "via", &gateway],
+        );
+    }
+    forwarding("iptables", "-A");
+    let me_alpha = alpha.login(&control).await;
+    let me_beta = beta.login(&control).await;
+    control
+        .admin
+        .set_policy(&permit(me_alpha.id, me_beta.id, ""))
+        .await
+        .unwrap();
+    let peers = alpha
+        .peers_until("beta in the netmap", |peers| {
+            peers
+                .iter()
+                .any(|peer| peer.id == me_beta.id && peer.online)
+        })
+        .await;
+    let beta_v6 = IpAddr::V6(
+        peers
+            .iter()
+            .find(|peer| peer.id == me_beta.id)
+            .unwrap()
+            .ipv6,
+    );
+
+    assert!(alpha.ping(beta_v6).await, "{}", alpha.logs());
+    alpha
+        .peers_until("a direct path", |peers| {
+            peers
+                .iter()
+                .any(|peer| peer.id == me_beta.id && peer.path == PeerPath::Direct)
+        })
+        .await;
+
+    forwarding("ip6tables", "-A");
+    let deadline = Instant::now() + PATIENCE;
+    while !alpha.ping(beta_v6).await {
+        assert!(Instant::now() < deadline, "the relay never took over");
+    }
+    let peers = alpha.peers().await;
+    let seen = peers.iter().find(|peer| peer.id == me_beta.id).unwrap();
+    assert_ne!(seen.path, PeerPath::Direct, "{seen:?}");
+
+    forwarding("ip6tables", "-D");
+    forwarding("iptables", "-D");
+    drop((alpha, beta));
+    control.stop().await;
+}

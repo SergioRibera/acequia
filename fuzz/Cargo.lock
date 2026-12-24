@@ -5630,7 +5630,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zudp"
 version = "0.5.0"
-source = "git+https://github.com/OxidShell/zudp?rev=444b73cfc772a3fecea67ed364b984949fd75ef9#444b73cfc772a3fecea67ed364b984949fd75ef9"
+source = "git+https://github.com/OxidShell/zudp?rev=678907a25a9dd0926cb6c1c9fbfc1065ee2b4734#678907a25a9dd0926cb6c1c9fbfc1065ee2b4734"
 dependencies = [
  "bytes",
  "dashmap",

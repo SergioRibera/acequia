@@ -468,5 +468,6 @@ istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "
 # Relayed peers are probed at the addresses they reported, and IK replies complete a dial
 # whichever address of the peer they come from.  Relays of different replicas hand each
 # other the frames of their clients.  A path that carries traffic and stops answering is
-# noticed in seconds, and the queue of a full link stays on the sender.
-zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "444b73cfc772a3fecea67ed364b984949fd75ef9" }
+# noticed in seconds, and the queue of a full link stays on the sender.  One socket serves
+# IPv4 and IPv6.
+zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "678907a25a9dd0926cb6c1c9fbfc1065ee2b4734" }
