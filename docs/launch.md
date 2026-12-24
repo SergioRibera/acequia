@@ -42,7 +42,7 @@ one cannot be undone: keep two offline copies of each.
 
 ## 3. Rehearsal
 
-- [ ] Run the `release` workflow by hand with an empty tag: it builds every
+- [x] Run the `release` workflow by hand with an empty tag: it builds every
   artifact and publishes nothing.
 - [ ] Install what it built on a clean Linux machine and on a phone.
 - [ ] A coordinator on a public server, by [install.md](ops/install.md) and
@@ -52,9 +52,9 @@ one cannot be undone: keep two offline copies of each.
 
 ## 4. First version
 
-- [ ] [Making a release](release-policy.md#making-a-release), as `0.1.0`:
+- [x] [Making a release](release-policy.md#making-a-release), as `0.1.0`:
   before 1.0, commands and configuration may still change.
-- [ ] Verify a downloaded file ([verify-release.md](ops/verify-release.md)).
+- [x] Verify a downloaded file ([verify-release.md](ops/verify-release.md)).
 - [ ] Publish `0.1.1` soon after, however small, to see a real update
   arrive and install.
 
