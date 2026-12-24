@@ -10,6 +10,25 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-24
+
+The coordinator's database gains a column: update the coordinator first.
+
+### Added
+
+- Devices reach each other over IPv4 and IPv6 at once, whichever the
+  coordinator is on. Two devices whose networks only let IPv6 through, as with
+  many mobile carriers, talk directly instead of through the relay.
+- DNS rules can notify people of the names they block. Each rule has a switch,
+  off unless an administrator turns it on; lists keep their own.
+- On Android, notices of blocked names arrive with the app closed.
+
+### Fixed
+
+- The network's DNS rules filter every name on desktops. Before, a computer
+  asked acequia only for the network's own names, so browsers were not
+  filtered. `dns.default_route = false` keeps the old behavior on a machine.
+
 ## [0.1.1] - 2026-12-24
 
 ### Added
