@@ -90,6 +90,13 @@ The flake has a module for the client, app included:
 }
 ```
 
+- The client of every push to `main` is built by CI and pushed to a binary
+  cache: with `https://cache.sergioribera.rs/main` in
+  `nix.settings.extra-substituters` and
+  `main:vFI3N1JP9edRFwBwdk9ebUKTIPWK9R1ECbkdA7Q593M=` in
+  `nix.settings.extra-trusted-public-keys`, updates are downloaded instead
+  of compiled. The flake's `nixpkgs` must not `follows` yours, or nothing
+  matches.
 - `trustInterface` is off by default: the NixOS firewall then blocks what
   other devices start, whatever the rules allow, except on ports it already
   opens.
@@ -97,8 +104,9 @@ The flake has a module for the client, app included:
   It ends in the Nix store, readable by everybody on the machine.
 - On a server, `package = acequia.packages.${system}.acequia-node` leaves the
   app out.
-- It builds from source the first time. New versions come from updating the
-  flake's input; `acequia update` does not install anything here.
+- Without the cache above it builds from source. New versions come from
+  updating the flake's input; `acequia update` does not install anything
+  here.
 - The module sets `networking.firewall.checkReversePath` to `"loose"` unless
   you set it: exit nodes need it.
 

@@ -7,7 +7,7 @@ section says which platforms shipped unsigned (it is written from which
 secrets exist; a signing step that fails stops the release instead).
 
 No workflow reads repository **variables** (`vars.*`); only the secrets
-below. `ci.yml`, `fuzz.yml` and `packages.yml` read no secrets. The
+below. `ci.yml`, `fuzz.yml` and `packages.yml` read no secrets; `cache.yml` reads only `ATTIC_TOKEN`, and never runs on a pull request. The
 release's jobs use their own `GITHUB_TOKEN`, which is not a secret to
 configure: read only everywhere but in `publish` (`contents: write`, to
 create the release) and `attest` (`id-token: write` and
@@ -79,7 +79,7 @@ Nothing is built or signed: the app does not compile for iOS
 | `GPG_PASSPHRASE` | same | Its passphrase (empty for a key without one). |
 | `UPDATE_SIGNING_KEY` | `assemble` job, "sign latest.json" (`.github/scripts/sign-manifest.sh`) | Ed25519 private key in PEM: writes `latest.json.sig` ([below](#release-manifest)). |
 | `UPDATE_PUBLIC_KEY` | every job that builds clients, as `ACEQUIA_UPDATE_PUBLIC_KEY`; `plan` checks it against the private one | Its public half, base64 (44 characters): compiled into the clients. Not confidential. |
-| `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds (reads need no token). |
+| `ATTIC_TOKEN` | `setup-nix` and `attic-push` actions in the `desktop`, `windows` and `android` jobs, and in `cache.yml` | Token for the binary cache `cache.sergioribera.rs` (`main:main`): pushes what the release builds and, on every push to `main`, the client the NixOS module installs (reads need no token). |
 
 Without `GPG_PRIVATE_KEY` there is no `SHA256SUMS.asc`; the install
 scripts still check every file against `SHA256SUMS`, which protects

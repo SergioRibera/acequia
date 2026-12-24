@@ -1,0 +1,50 @@
+name: cache
+
+# Builds the client as the NixOS module installs it and pushes it to
+# cache.sergioribera.rs (main:main), so machines that follow `main` download
+# an update instead of compiling it. Never on pull requests: only what is on
+# `main` may write to the cache.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: client (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+            packages: .#acequia .#acequia-node
+          # Headless machines only.
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+            packages: .#acequia-node
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - id: nix
+        uses: ./.github/actions/setup-nix
+        with:
+          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          watch-store: "true"
+      - run: nix build -L ${{ matrix.packages }} -o result-client
+      - name: push to attic
+        if: always()
+        uses: ./.github/actions/attic-push
+        with:
+          push-enabled: ${{ steps.nix.outputs.push-enabled }}
+          paths: result-client*
+          closure-of: ${{ matrix.packages }}
