@@ -25,6 +25,7 @@ use super::{Audience, Caller, Dispatch, bounded, invalid};
 use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Device, GroupName, InviteStatus, Timestamp, UserName};
+use crate::service::dns_rules::shown;
 use crate::service::{NewInvite, NewInviteTarget};
 use crate::store::{ProfileRow, Settings, StoredLock};
 
@@ -1409,7 +1410,7 @@ pub(super) fn version_view(row: crate::store::VersionRow) -> VersionView {
         summary: row.meta.summary,
         note: row.meta.note,
         impact: row.meta.impact,
-        change: row.meta.change,
+        change: row.meta.change.map(shown),
         created_at: row.created_at.0,
     }
 }

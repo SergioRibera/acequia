@@ -259,7 +259,7 @@ impl Resolver {
                 response.metadata.response_code = ResponseCode::NXDomain;
                 return response;
             }
-            Verdict::Block(source, pin) => {
+            Verdict::Block(by) => {
                 Counters::bump(&self.counters.blocked);
                 self.counters
                     .blocked_hourly
@@ -273,8 +273,9 @@ impl Resolver {
                 if let Some(sink) = sink {
                     sink.blocked(&BlockEvent {
                         name: normalized,
-                        source,
-                        pin,
+                        source: by.source,
+                        pin: by.pin,
+                        tell: by.tell,
                         at,
                     });
                 }

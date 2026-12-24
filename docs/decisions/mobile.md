@@ -46,3 +46,7 @@ edited; a later entry that changes one says so.
 <a id="12-23-the-release-apk-has-a-profile"></a>
 
 - **2026-12-23 — The release APK has a build profile of its own.** `[profile.android-release]`: link-time optimization, one codegen unit, no symbols. The arm64 release APK goes from 68.4 to 46.1 MB (17 MB of it were symbols nothing stripped); the library is stored uncompressed, and the same contents compress to about 21 MB, near what a store would send. Panics keep file and line; native backtraces lose function names. Desktop builds keep the default release profile. Not measured: cold start, memory of the app's process and frame time, which need a phone.
+
+<a id="12-24-the-tunnel-tells-of-blocked-names"></a>
+
+- **2026-12-24 — On Android the tunnel's process tells of blocked names.** The app did it from its subscription, so with the app closed nobody was told, though the tunnel kept filtering. The tunnel builds the same notice and posts it through istmo-notifications, whose Android side works without an activity; the app no longer posts it there and shows it inside itself only while notifications are off. The switch for notifications of the app's settings is read from its file each time, as the two processes share nothing else. **Not covered:** iOS, whose extension is not built yet.

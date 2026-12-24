@@ -538,7 +538,9 @@ fn each_text(change: &mut Change, visit: &mut dyn FnMut(&mut String)) {
             changes.url.as_mut().map(&mut *visit);
         }
         Change::AnalyticsSettings(settings) => visit(&mut settings.purpose),
-        Change::DnsRuleCreate(rule) | Change::DnsRuleUpdate { rule, .. } => {
+        Change::DnsRuleCreate(rule)
+        | Change::DnsRuleUpdate { rule, .. }
+        | Change::DnsRuleSave { rule, .. } => {
             visit(&mut rule.name);
         }
         Change::DnsListCreate(list) | Change::DnsListUpdate { list, .. } => {

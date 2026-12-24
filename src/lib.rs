@@ -124,6 +124,9 @@ fn tunnel_handler() -> acequia_tunnel::mobile::MobileTunnel {
         };
         log::log!(level, "{line}");
     }))
+    .telling_blocks(std::sync::Arc::new(|blocked, rules| {
+        platform::tell_blocked(&blocked, rules);
+    }))
 }
 
 /// Logs (the tunnel's `tracing` events too, through `log`) to logcat;

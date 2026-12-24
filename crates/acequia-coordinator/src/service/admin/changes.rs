@@ -209,6 +209,7 @@ fn acting_role(caller: &Caller, change: &Change) -> Option<Role> {
         | Change::DnsRuleUpdate { .. }
         | Change::DnsRuleDelete { .. }
         | Change::DnsRuleEnable { .. }
+        | Change::DnsRuleSave { .. }
         | Change::ExitNodeApprove { .. }
         | Change::ShareCreate(_)
         | Change::ShareUpdate { .. }
@@ -497,7 +498,8 @@ impl<C: Clock> Coordinator<C> {
             change @ (Change::DnsRuleCreate(_)
             | Change::DnsRuleUpdate { .. }
             | Change::DnsRuleDelete { .. }
-            | Change::DnsRuleEnable { .. }) => {
+            | Change::DnsRuleEnable { .. }
+            | Change::DnsRuleSave { .. }) => {
                 self.prepare_dns_rule(&mut tx, change, version).await?
             }
             Change::TokenCreate(spec) => self.prepare_token(&mut tx, spec, version).await?,

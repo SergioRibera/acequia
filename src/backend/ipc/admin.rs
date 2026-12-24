@@ -1728,6 +1728,7 @@ async fn app_change(
         | core::Change::DnsRuleUpdate { .. }
         | core::Change::DnsRuleDelete { .. }
         | core::Change::DnsRuleEnable { .. }
+        | core::Change::DnsRuleSave { .. }
         | core::Change::ExitNodeApprove { .. }
         | core::Change::ShareCreate(_)
         | core::Change::ShareUpdate { .. }

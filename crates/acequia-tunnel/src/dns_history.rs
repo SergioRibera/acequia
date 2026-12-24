@@ -246,6 +246,7 @@ mod tests {
             name,
             source: &BlockSource::List("https://lists.example".into()),
             pin: None,
+            tell: false,
             at: SystemTime::now(),
         });
     }

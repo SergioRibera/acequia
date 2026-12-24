@@ -117,6 +117,9 @@ button opens one:
   hours do not depend on where each device is.
 - **Until**: no end, one hour, today, 7 days or a date. When it ends, the rule
   stays in the list, off and marked as expired.
+- **Notify when blocking**, for a block that names sites itself: the person
+  gets a notification when one of them is blocked. Off unless you switch it
+  on. Lists have their own switch, on the list.
 
 When two rules disagree about a name, the one closest to the person wins: a
 rule for a person or a device beats one for a group, and that one beats one
@@ -140,7 +143,8 @@ Good to know:
   add the list of ways around the filter to make that harder.
 - A phone holds about a million names. Prefer the "mini" lists there.
 - A blocked site shows the browser's own error. acequia tells about it with a
-  notification, and only while the app is running; it does not open other
+  notification, where the rule or the list asks for one: on phones while the
+  VPN is on, on computers while the app is running. It does not open other
   people's encrypted pages to show a message.
 
 ## Integrations

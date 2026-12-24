@@ -1,6 +1,7 @@
 //! What the organization says about the lists the DNS filter applies: the
 //! list a blocked name is shown under, and the notice a person gets when a
-//! list that asks for it blocks one.
+//! list that asks for it, or a rule that holds the name and asks for it,
+//! blocks one.
 //!
 //! A page asks for dozens of names and programs retry in the background, so
 //! notices are few: one per name an hour, one per list every
@@ -123,6 +124,21 @@ impl BlockNotices {
         self.words.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Tells the person that `list`, or the rule of that name, blocked
+    /// `name`.
+    fn tell(&self, name: &str, list: DnsListInfo) {
+        if let Some(sink) = self.sink.get() {
+            sink.publish(
+                &Event::NameBlocked(Box::new(BlockedByList {
+                    name: name.to_owned(),
+                    list,
+                })),
+                |topics| topics.notices,
+                Audience::Account,
+            );
+        }
+    }
+
     /// The lists as the coordinator describes them now.
     pub(crate) fn set(&self, lists: &DnsLists) {
         self.words().notes = lists
@@ -191,8 +207,23 @@ impl BlockSink for BlockNotices {
     fn blocked(&self, event: &BlockEvent<'_>) {
         let mut words = self.words();
         let Some((note, shown)) = event.pin.and_then(|pin| words.notes.get(pin)).cloned() else {
+            let by = match event.source {
+                BlockSource::List(label) if event.tell => Some(label),
+                BlockSource::List(_) | BlockSource::Local => None,
+            }
+            .filter(|label| words.may_tell(label, event.name, event.at));
             drop(words);
             self.history.blocked(event);
+            if let Some(label) = by {
+                self.tell(
+                    event.name,
+                    DnsListInfo {
+                        name: label.to_string(),
+                        reason: String::new(),
+                        requests: false,
+                    },
+                );
+            }
             return;
         };
         let tell = note.notify && words.may_tell(&note.name, event.name, event.at);
@@ -201,18 +232,14 @@ impl BlockSink for BlockNotices {
             source: &BlockSource::List(shown),
             ..*event
         });
-        if tell && let Some(sink) = self.sink.get() {
-            sink.publish(
-                &Event::NameBlocked(Box::new(BlockedByList {
-                    name: event.name.to_owned(),
-                    list: DnsListInfo {
-                        name: note.name.clone(),
-                        reason: note.reason.clone(),
-                        requests: note.requests,
-                    },
-                })),
-                |topics| topics.notices,
-                Audience::Account,
+        if tell {
+            self.tell(
+                event.name,
+                DnsListInfo {
+                    name: note.name.clone(),
+                    reason: note.reason.clone(),
+                    requests: note.requests,
+                },
             );
         }
     }
@@ -274,6 +301,7 @@ mod tests {
             name,
             source: &BlockSource::List("https://lists.example".into()),
             pin: Some(&[pin; 32]),
+            tell: false,
             at,
         });
     }
@@ -296,6 +324,23 @@ mod tests {
         assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR);
         block(&notices, 1, "facebook.com", at(3 * 3600));
         assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR + 1);
+    }
+
+    #[test]
+    fn a_rule_tells_of_its_own_names_only_when_asked_to() {
+        let (history, heard, notices) = world();
+        let now = SystemTime::now();
+        for (name, tell) in [("games.example", true), ("quiet.example", false)] {
+            notices.blocked(&BlockEvent {
+                name,
+                source: &BlockSource::List("No games".into()),
+                pin: None,
+                tell,
+                at: now,
+            });
+        }
+        assert_eq!(*heard.0.lock().unwrap(), ["games.example"]);
+        assert_eq!(history.names(now).len(), 2);
     }
 
     #[test]

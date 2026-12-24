@@ -890,6 +890,10 @@ pub enum AdminCall {
         /// The name.
         name: String,
     },
+    /// The DNS rules that tell the person when one of their names blocks
+    /// ([`AdminReply::DnsRulesTelling`]). Any role. It is set through
+    /// [`Change::DnsRuleSave`].
+    DnsRulesTelling,
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1272,6 +1276,18 @@ pub enum Change {
         id: DnsRuleId,
         /// On or off.
         enabled: bool,
+    },
+    /// A DNS rule created or edited, with whether it tells the person when
+    /// one of its names blocks ([`Change::DnsRuleCreate`] makes one that
+    /// does not, [`Change::DnsRuleUpdate`] leaves it as it is). Answers
+    /// show it as a [`Change::DnsRuleUpdate`], which older apps read.
+    DnsRuleSave {
+        /// The rule; `None` for a new one.
+        id: Option<DnsRuleId>,
+        /// What it says.
+        rule: DnsRuleSpec,
+        /// Whether it tells.
+        tell: bool,
     },
 }
 
@@ -2188,6 +2204,8 @@ pub enum AdminReply {
     DnsRules(Vec<DnsRuleView>),
     /// [`AdminCall::DnsExplain`].
     DnsExplanation(Box<DnsExplanation>),
+    /// [`AdminCall::DnsRulesTelling`].
+    DnsRulesTelling(Vec<DnsRuleId>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

@@ -39,6 +39,7 @@ use acequia_core::{CheckKind, PostureValue};
 use acequia_i18n::t;
 use acequia_ipc::diagnostics::crash::CrashDir;
 use acequia_ipc::diagnostics::{Detail, PlatformInfo, ProcessExit};
+use acequia_ipc::dns_history::{BlockedByList, DnsRuleInfo};
 use acequia_ipc::tunnel::StartOptions;
 use acequia_ipc::{MAX_REQUEST_BYTES, TunnelState, codec};
 use acequia_session::SocketHook;
@@ -46,6 +47,7 @@ use istmo_vpn::{
     DnsConfig, ForegroundNotification, IpNet, LifecycleEvent, StartTrigger, StopReason,
     TokioTunDevice, TunnelClient, TunnelConfig, TunnelError, TunnelHandler,
 };
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -74,6 +76,14 @@ const SECURITY_WAIT: Duration = Duration::from_secs(3);
 /// One reading of the device's protection serves every check of one
 /// collection.
 const SECURITY_FRESH: Duration = Duration::from_secs(5);
+
+/// Blocked names waiting to be told; there are few ([`crate::node`] limits
+/// them), and one too many is dropped.
+const BLOCKS_WAITING: usize = 16;
+
+/// Tells the person that a name was blocked, given the DNS rules in force:
+/// it runs in the tunnel's process, whether or not the app does.
+pub type BlockTeller = Arc<dyn Fn(BlockedByList, &[DnsRuleInfo]) + Send + Sync>;
 
 /// Whether the device was left on, as the tunnel saved it: a tunnel the
 /// person turned off (from the app or the notification's button) is not
@@ -163,12 +173,14 @@ struct Running {
     node: Arc<TunnelNode>,
     underlay: JoinHandle<()>,
     notification: JoinHandle<()>,
+    blocks: JoinHandle<()>,
 }
 
 impl Running {
     fn abort(&self) {
         self.underlay.abort();
         self.notification.abort();
+        self.blocks.abort();
     }
 }
 
@@ -184,6 +196,8 @@ pub struct MobileTunnel {
     logs: Arc<LogRing>,
     /// Where log lines also go (logcat).
     forward: Option<Forward>,
+    /// Who tells the person about blocked names.
+    teller: Option<BlockTeller>,
     /// The process was set up ([`MobileTunnel::set_up_process`]).
     process: OnceLock<()>,
 }
@@ -211,6 +225,14 @@ impl MobileTunnel {
             forward: Some(forward),
             ..Self::default()
         }
+    }
+
+    /// The handler, which also hands `teller` the names blocked by a list
+    /// or a rule that asks to tell of them.
+    #[must_use]
+    pub fn telling_blocks(mut self, teller: BlockTeller) -> Self {
+        self.teller = Some(teller);
+        self
     }
 
     /// Sets up the tunnel's process on its first start (never in another
@@ -283,7 +305,10 @@ impl TunnelHandler for MobileTunnel {
         let state_dir = state_dir();
         let logs = Arc::clone(&self.logs);
         let runtime = self.runtime()?;
+        let (blocked, blocks) = mpsc::channel(BLOCKS_WAITING);
+        let teller = self.teller.clone();
         let host = IstmoHost {
+            blocked,
             client: Arc::clone(&client),
             runtime: runtime.handle().clone(),
             socket_hook: protect_hook(&client)?,
@@ -325,10 +350,11 @@ impl TunnelHandler for MobileTunnel {
             }
             let underlay = tokio::spawn(follow_underlay(Arc::clone(&client), Arc::clone(&node)));
             let notification = tokio::spawn(follow_status(client, Arc::clone(&node)));
+            let blocks = tokio::spawn(follow_blocks(blocks, teller, Arc::clone(&node)));
             let state = node.settled(START_WAIT).await;
-            Ok::<_, crate::node::NodeError>((node, underlay, notification, state))
+            Ok::<_, crate::node::NodeError>((node, underlay, notification, blocks, state))
         });
-        let (node, underlay, notification, state) = started
+        let (node, underlay, notification, blocks, state) = started
             .await
             .map_err(|error| TunnelError::Failed(format!("tunnel task: {error}")))?
             .map_err(|error| TunnelError::Failed(error.to_string()))?;
@@ -340,6 +366,7 @@ impl TunnelHandler for MobileTunnel {
                 node,
                 underlay,
                 notification,
+                blocks,
             });
         if let Some(previous) = previous {
             previous.abort();
@@ -471,6 +498,19 @@ async fn follow_status(client: Arc<TunnelClient>, node: Arc<TunnelNode>) {
     }
 }
 
+/// Hands blocked names to `teller`, in the language the app shows.
+async fn follow_blocks(
+    mut blocks: mpsc::Receiver<BlockedByList>,
+    teller: Option<BlockTeller>,
+    node: Arc<TunnelNode>,
+) {
+    let Some(teller) = teller else { return };
+    while let Some(blocked) = blocks.recv().await {
+        follow_language();
+        teller(blocked, &node.dns_rules());
+    }
+}
+
 /// What keeps the node's sockets out of its own tunnel.
 ///
 /// Android: `VpnService.protect` on every socket, synchronously on the
@@ -507,6 +547,7 @@ const fn protect_hook(_client: &TunnelClient) -> Result<Option<SocketHook>, Tunn
 
 /// The OS tunnel through istmo-vpn.
 struct IstmoHost {
+    blocked: mpsc::Sender<BlockedByList>,
     client: Arc<TunnelClient>,
     runtime: tokio::runtime::Handle,
     socket_hook: Option<SocketHook>,
@@ -606,6 +647,11 @@ impl TunnelHost for IstmoHost {
                 tracing::debug!(%error, "event not delivered to the app");
             }
         });
+    }
+
+    fn name_blocked(&self, blocked: &BlockedByList) {
+        // Full: the person has enough to read already.
+        let _dropped = self.blocked.try_send(blocked.clone());
     }
 
     fn socket_hook(&self) -> Option<SocketHook> {

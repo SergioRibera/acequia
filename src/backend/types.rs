@@ -577,6 +577,9 @@ pub enum NoticeChannel {
     Adaptive,
     /// Feedback inside the app only.
     Snackbar,
+    /// The phone's tunnel already told the OS; a snackbar when the person
+    /// turned notifications off.
+    Tunnel,
 }
 
 // ---------------------------------------------------------------- admin

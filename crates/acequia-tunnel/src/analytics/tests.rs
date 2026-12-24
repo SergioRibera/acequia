@@ -44,6 +44,7 @@ fn block(analytics: &Analytics, name: &str, pin: Option<[u8; 32]>, when: SystemT
         name,
         source: &source,
         pin: pin.as_ref(),
+        tell: false,
         at: when,
     });
 }

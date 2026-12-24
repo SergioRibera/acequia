@@ -183,6 +183,15 @@ fn blocked_until(rules: &[DnsRuleInfo], source: &str) -> Option<i64> {
         .flatten()
 }
 
+/// What the person reads when `blocked`, with these rules in force.
+#[cfg(target_os = "android")]
+pub(crate) fn blocked_notice(
+    blocked: &acequia_ipc::dns_history::BlockedByList,
+    rules: &[DnsRuleInfo],
+) -> super::Notice {
+    notices::name_blocked(blocked, blocked_until(rules, &blocked.list.name))
+}
+
 /// What rules for this person or device let through.
 fn allowed_names(rules: &[DnsRuleInfo]) -> Vec<AllowedName> {
     let mut allowed: Vec<AllowedName> = Vec::new();

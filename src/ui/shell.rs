@@ -741,7 +741,8 @@ fn deliver(platform: &PlatformHandle, store: Store, notice: Notice) {
     let os = match notice.channel {
         NoticeChannel::Os => true,
         NoticeChannel::Adaptive => !platform.foreground(),
-        NoticeChannel::Snackbar => false,
+        NoticeChannel::Tunnel if store.settings.peek().notifications => return,
+        NoticeChannel::Tunnel | NoticeChannel::Snackbar => false,
     };
     if os && store.settings.peek().notifications {
         platform.notify(&notice);

@@ -432,7 +432,7 @@ impl<C: Clock> Coordinator<C> {
             .map(|row| DnsRule {
                 id: id(row.id),
                 expired: row.expired,
-                rule: DnsRuleBody::of(row.rule),
+                rule: DnsRuleBody::of(row.rule, row.tell),
             })
             .collect();
         Ok(Dns {

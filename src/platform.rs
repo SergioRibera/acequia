@@ -138,6 +138,34 @@ fn notification(notice: &Notice) -> Option<Notification> {
     Some(n)
 }
 
+/// Tells the person about a blocked name from the tunnel's process, unless
+/// they turned the app's notifications off.
+#[cfg(target_os = "android")]
+pub(crate) fn tell_blocked(
+    blocked: &acequia_ipc::dns_history::BlockedByList,
+    rules: &[acequia_ipc::dns_history::DnsRuleInfo],
+) {
+    let saved = crate::ui::store::SettingsFile::in_dir(istmo::path::data_dir()).load();
+    if !saved.local.notifications {
+        return;
+    }
+    let Some(n) = notification(&crate::backend::ipc::blocked_notice(blocked, rules)) else {
+        return;
+    };
+    let client = match NotificationsClient::acquire() {
+        Ok(client) => client,
+        Err(e) => {
+            log::warn!("notifications unavailable in the tunnel: {e}");
+            return;
+        }
+    };
+    detach("acequia-notify", move || async move {
+        if let Err(e) = client.show_checked(n).await {
+            log::warn!("notification not shown: {e}");
+        }
+    });
+}
+
 /// Asks for a text file and reads it, up to `max` bytes.
 async fn pick_text(
     client: Arc<FilePickerClient>,

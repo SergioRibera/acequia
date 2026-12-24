@@ -46,6 +46,7 @@ use std::time::Duration;
 use acequia_core::{AliasTable, Netmap, OrgPrefix};
 use acequia_dns::{MeshDomains, ResolverConfig};
 use acequia_ipc::diagnostics::{BuildInfo, PlatformInfo, ProcessExit, crash};
+use acequia_ipc::dns_history::{BlockedByList, DnsRuleInfo};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
     Event, ExitUse, InvitePreview, IpcError, LocalNetwork, LoginState, MAX_ADMIN_REQUEST_BYTES,
@@ -321,6 +322,12 @@ pub trait TunnelHost: Send + Sync + 'static {
     /// dropped: the app reads the status again when it comes back.
     fn send_to_app(&self, event: Vec<u8>);
 
+    /// A list or a rule that asks to tell the person blocked a name; the
+    /// app hears of it too while it listens.
+    fn name_blocked(&self, blocked: &BlockedByList) {
+        let _ = blocked;
+    }
+
     /// What keeps the node's own sockets (the control session's and the
     /// data plane's) out of the tunnel: run on every one of them once it
     /// is bound. `None` when the OS keeps them out already (iOS: a packet
@@ -423,9 +430,11 @@ impl TunnelNode {
         let reporter = reporter(&host, crash_dir.clone());
         let platform_host = Arc::clone(&host);
         let sender = Arc::clone(&host);
+        let teller = Arc::clone(&host);
         let app = Arc::new(AppSink {
             topics: RwLock::new(Topics::default()),
             send: Box::new(move |bytes| sender.send_to_app(bytes)),
+            blocked: Box::new(move |blocked| teller.name_blocked(blocked)),
         });
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let (tunnel_tx, tunnel) = watch::channel(TunnelState::Down);
@@ -541,6 +550,12 @@ impl TunnelNode {
     #[must_use]
     pub fn exit_nodes(&self) -> Vec<acequia_ipc::ExitNodeInfo> {
         self.shared.exit_nodes()
+    }
+
+    /// The DNS rules in force on the device.
+    #[must_use]
+    pub fn dns_rules(&self) -> Vec<DnsRuleInfo> {
+        self.shared.dns_rules()
     }
 
     /// Whether the active network asks for the person's proof again.
@@ -663,7 +678,7 @@ impl TunnelNode {
                 .page(&query)
                 .map(|page| Reply::DnsHistory(Box::new(page))),
             Request::DnsLists => Ok(Reply::DnsLists(self.shared.dns_lists())),
-            Request::DnsRules => Ok(Reply::DnsRules(self.shared.dns_rules())),
+            Request::DnsRules => Ok(Reply::DnsRules(self.dns_rules())),
             Request::ClearDnsHistory => {
                 self.shared.dns_history().clear();
                 Ok(Reply::Done)
@@ -879,6 +894,7 @@ fn encode_response(response: &Response) -> Vec<u8> {
 struct AppSink {
     topics: RwLock<Topics>,
     send: Box<dyn Fn(Vec<u8>) + Send + Sync>,
+    blocked: Box<dyn Fn(&BlockedByList) + Send + Sync>,
 }
 
 impl fmt::Debug for AppSink {
@@ -897,6 +913,9 @@ impl AppSink {
 
 impl EventSink for AppSink {
     fn publish(&self, event: &Event, wants: fn(Topics) -> bool, _audience: Audience) {
+        if let Event::NameBlocked(blocked) = event {
+            (self.blocked)(blocked);
+        }
         let topics = *self.topics.read().unwrap_or_else(PoisonError::into_inner);
         if !wants(topics) {
             return;

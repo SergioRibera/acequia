@@ -15,6 +15,8 @@ use crate::model::{GroupBlocklist, Timestamp};
 pub(crate) struct DnsRuleRow {
     pub(crate) id: DnsRuleId,
     pub(crate) rule: DnsRuleSpec,
+    /// Tells the person when a name of the rule's own blocks.
+    pub(crate) tell: bool,
     /// It ended and was turned off.
     pub(crate) expired: bool,
     /// The group whose own rule this is, as last stored.
@@ -35,6 +37,7 @@ impl DnsRuleRow {
             && rule.who.except.is_empty()
             && rule.schedule.is_none()
             && rule.until.is_none()
+            && !self.tell
             && match rule.effect {
                 Effect::Block => rule.names.is_empty(),
                 Effect::Allow => rule.lists.is_empty(),
@@ -103,6 +106,7 @@ fn rule_row(row: &AnyRow, org: OrgId) -> Result<DnsRuleRow, StoreError> {
             schedule,
             until: row.get_opt_int("until_at")?,
         },
+        tell: row.get_flag("tell")?,
         expired: row.get_flag("expired")?,
         group: row
             .get_opt_blob("group_id")?
@@ -182,36 +186,40 @@ impl Tx {
         Ok(rules)
     }
 
+    /// The group whose own rule `row` is: it is as plain as one, and the
+    /// group has no other.
+    async fn own_group(&mut self, row: &DnsRuleRow) -> Result<Option<GroupId>, StoreError> {
+        let Some(group) = row.plain_group() else {
+            return Ok(None);
+        };
+        let taken = sqlx::query(
+            "SELECT 1 AS one FROM dns_rules WHERE org = $1 AND group_id = $2 \
+             AND effect = $3 AND id <> $4",
+        )
+        .bind(org_blob(row.id.org()))
+        .bind(local_blob(group))
+        .bind(effect_name(row.rule.effect))
+        .bind(local_blob(row.id))
+        .fetch_optional(&mut *self.inner)
+        .await
+        .map_err(StoreError::query("look for a group's own DNS rule"))?;
+        Ok(taken.is_none().then_some(group))
+    }
+
     /// Stores `row`, replacing the one with its id. It is its group's own
     /// rule when it is as plain as one and the group has none.
     pub(crate) async fn put_dns_rule(&mut self, row: &DnsRuleRow) -> Result<(), StoreError> {
         let org = row.id.org();
         let rule = &row.rule;
-        let group = match row.plain_group() {
-            Some(group) => {
-                let taken = sqlx::query(
-                    "SELECT 1 AS one FROM dns_rules WHERE org = $1 AND group_id = $2 \
-                     AND effect = $3 AND id <> $4",
-                )
-                .bind(org_blob(org))
-                .bind(local_blob(group))
-                .bind(effect_name(rule.effect))
-                .bind(local_blob(row.id))
-                .fetch_optional(&mut *self.inner)
-                .await
-                .map_err(StoreError::query("look for a group's own DNS rule"))?;
-                taken.is_none().then_some(group)
-            }
-            None => None,
-        };
+        let group = self.own_group(row).await?;
         let hours = rule.schedule.as_ref();
         sqlx::query(
             "INSERT INTO dns_rules (org, id, name, effect, enabled, block_doh, hours_days, \
-             hours_from, hours_to, hours_zone, until_at, expired, group_id, created_at, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+             hours_from, hours_to, hours_zone, until_at, expired, group_id, created_at, created_by, tell) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
              ON CONFLICT (org, id) DO UPDATE SET name = $3, effect = $4, enabled = $5, \
              block_doh = $6, hours_days = $7, hours_from = $8, hours_to = $9, hours_zone = $10, \
-             until_at = $11, expired = $12, group_id = $13",
+             until_at = $11, expired = $12, group_id = $13, tell = $16",
         )
         .bind(org_blob(org))
         .bind(local_blob(row.id))
@@ -228,6 +236,7 @@ impl Tx {
         .bind(group.map(local_blob))
         .bind(row.created_at.0)
         .bind(row.created_by.map(local_blob))
+        .bind(flag(row.tell))
         .execute(&mut *self.inner)
         .await
         .map_err(StoreError::query("store a DNS rule"))?;
@@ -383,6 +392,7 @@ impl Tx {
                 schedule: None,
                 until: None,
             },
+            tell: false,
             expired: false,
             group: Some(group),
             created_at: fresh.1,

@@ -14,6 +14,7 @@ use super::{Audience, Caller, Dispatch, Permission, bounded, invalid};
 use crate::Coordinator;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
+use crate::service::dns_rules::shown;
 use crate::store::RequestRow;
 
 /// Requests a listing returns at most.
@@ -42,7 +43,7 @@ impl<C: Clock> Coordinator<C> {
             author: request.author,
             role: request.role,
             base_version: request.base_version,
-            change: request.change,
+            change: shown(request.change),
             summary: request.summary,
             note: request.note,
             status,

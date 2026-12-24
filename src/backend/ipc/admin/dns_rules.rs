@@ -11,7 +11,7 @@ use crate::backend::types::{
 use crate::backend::{BackendError, Pending};
 
 impl Names<'_> {
-    fn dns_rule(&mut self, view: &core::DnsRuleView) -> DnsRule {
+    fn dns_rule(&mut self, view: &core::DnsRuleView, telling: &[DnsRuleId]) -> DnsRule {
         let rule = &view.rule;
         DnsRule {
             id: view.id,
@@ -28,6 +28,7 @@ impl Names<'_> {
                 block_doh: rule.block_doh,
                 schedule: rule.schedule.as_ref().map(Into::into),
                 until: rule.until,
+                tell: telling.contains(&view.id),
             },
             expired: view.expired,
             active: view.active,
@@ -64,6 +65,19 @@ impl Admin {
         }
     }
 
+    /// The rules that tell; none with a coordinator that knows no such
+    /// thing.
+    async fn dns_rules_telling(&self) -> Result<Vec<DnsRuleId>, BackendError> {
+        match self.call(AdminCall::DnsRulesTelling).await {
+            Ok(AdminReply::DnsRulesTelling(telling)) => Ok(telling),
+            Ok(_) => Err(unexpected()),
+            Err(error) => {
+                log::debug!("which DNS rules tell was not read: {error:?}");
+                Ok(Vec::new())
+            }
+        }
+    }
+
     async fn dns_rule_change(
         &self,
         id: Option<DnsRuleId>,
@@ -71,10 +85,17 @@ impl Admin {
     ) -> Result<core::Change, BackendError> {
         self.directory().await?;
         let org = self.me().await?.device.org();
+        let tell = form.tell && form.blocks_names();
+        let told = match id {
+            Some(id) => self.dns_rules_telling().await?.contains(&id),
+            None => false,
+        };
         let rule = self
             .names(Some(org), |n| n.dns_rule_back(form.clone()))
             .await;
         Ok(match id {
+            // Plain changes otherwise: any coordinator takes them.
+            id if tell || told => core::Change::DnsRuleSave { id, rule, tell },
             Some(id) => core::Change::DnsRuleUpdate { id, rule },
             None => core::Change::DnsRuleCreate(rule),
         })
@@ -95,8 +116,12 @@ pub(in super::super) fn dns_rules(admin: &Admin) -> Pending<Vec<DnsRule>> {
     admin.run(async |a| {
         a.directory().await?;
         let views = a.dns_rule_views().await?;
+        let telling = a.dns_rules_telling().await?;
         Ok(a.names(None, |n| {
-            views.iter().map(|view| n.dns_rule(view)).collect()
+            views
+                .iter()
+                .map(|view| n.dns_rule(view, &telling))
+                .collect()
         })
         .await)
     })
@@ -173,6 +198,7 @@ pub(in super::super) fn explain_dns(
             return Err(unexpected());
         };
         let views = a.dns_rule_views().await?;
+        let telling = a.dns_rules_telling().await?;
         let AdminReply::DnsLists(lists) = a.call(AdminCall::DnsLists).await? else {
             return Err(unexpected());
         };
@@ -194,7 +220,7 @@ pub(in super::super) fn explain_dns(
                     // Deleted between both answers: nothing to show of it.
                     let view = views.iter().find(|view| view.id == explained.id)?;
                     Some(DnsExplainedRule {
-                        rule: n.dns_rule(view),
+                        rule: n.dns_rule(view, &telling),
                         role: explained.role,
                         list: explained.list.and_then(list_name),
                     })

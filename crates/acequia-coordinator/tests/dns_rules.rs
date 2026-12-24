@@ -61,6 +61,7 @@ on_every_backend!(
     what_rules_name_is_not_deleted_under_them,
     a_blocked_name_is_explained,
     undo_sees_every_change_of_a_groups_rule,
+    a_rule_tells_only_when_an_admin_says_so,
 );
 
 async fn person(h: &Harness, name: &str, device: &str, group: Option<GroupId>) -> Device {
@@ -611,4 +612,85 @@ async fn undo_sees_every_change_of_a_groups_rule(h: Harness) {
         submit(&h, &nora, Change::Undo { version: second }).await,
         Err(AdminError::Stale { changed_in: third })
     );
+}
+
+async fn a_rule_tells_only_when_an_admin_says_so(h: Harness) {
+    let nora = admin(&h).await;
+    let mut block = spec("Games", Effect::Block, Target::Org(nora.id.org()));
+    block.names = vec!["games.example".to_owned()];
+    submit(&h, &nora, Change::DnsRuleCreate(block.clone()))
+        .await
+        .unwrap();
+    let telling = async || {
+        let AdminReply::DnsRulesTelling(ids) =
+            call(&h, &nora, AdminCall::DnsRulesTelling).await.unwrap()
+        else {
+            panic!("not the rules that tell");
+        };
+        let (told, rules) = h.admin.told_dns_rules_of(nora.id).await.unwrap();
+        assert_eq!(rules.rules.len(), 1);
+        assert_eq!(told.rules.len(), ids.len());
+        ids
+    };
+    assert_eq!(telling().await, []);
+
+    let id = rule(&h, &nora, "Games").await.id;
+    let save = |rule: &DnsRuleSpec, tell| Change::DnsRuleSave {
+        id: Some(id),
+        rule: rule.clone(),
+        tell,
+    };
+    let told = submit(&h, &nora, save(&block, true)).await.unwrap();
+    assert_eq!(telling().await, [id]);
+    assert_eq!(
+        submit(&h, &nora, save(&block, true)).await,
+        Err(AdminError::NoChange)
+    );
+
+    // An app that knows nothing of it edits the rule and leaves it as it is.
+    block.names.push("play.example".to_owned());
+    let edit = Change::DnsRuleUpdate {
+        id,
+        rule: block.clone(),
+    };
+    let edited = submit(&h, &nora, edit).await.unwrap();
+    assert_eq!(telling().await, [id]);
+    // Nor does it get a change it could not read.
+    for version in [told, edited] {
+        let AdminReply::Version { version: shown, .. } =
+            call(&h, &nora, AdminCall::Version { version })
+                .await
+                .unwrap()
+        else {
+            panic!("not a version");
+        };
+        assert!(
+            matches!(shown.change, Some(Change::DnsRuleUpdate { .. })),
+            "{:?}",
+            shown.change
+        );
+    }
+
+    submit(&h, &nora, Change::Undo { version: edited })
+        .await
+        .unwrap();
+    assert_eq!(telling().await, [id]);
+    block.names.pop();
+    submit(&h, &nora, save(&block, false)).await.unwrap();
+    assert_eq!(telling().await, []);
+
+    // A deleted rule comes back telling, if it did.
+    submit(&h, &nora, save(&block, true)).await.unwrap();
+    let gone = submit(&h, &nora, Change::DnsRuleDelete { id })
+        .await
+        .unwrap();
+    submit(&h, &nora, Change::Undo { version: gone })
+        .await
+        .unwrap();
+    assert_eq!(telling().await, [id]);
+
+    // What lets names through has nothing to tell.
+    block.effect = Effect::Allow;
+    submit(&h, &nora, save(&block, true)).await.unwrap();
+    assert_eq!(telling().await, []);
 }

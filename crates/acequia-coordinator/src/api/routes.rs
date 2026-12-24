@@ -1043,15 +1043,10 @@ async fn submit_change<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, Fail
                 domains,
             },
         ),
-        ChangeSpec::DnsRuleCreate { rule } => {
-            (Scope::DnsWrite, Change::DnsRuleCreate(rule.spec(org)?))
-        }
+        ChangeSpec::DnsRuleCreate { rule } => (Scope::DnsWrite, rule.change(org, None)?),
         ChangeSpec::DnsRuleUpdate { id, rule } => (
             Scope::DnsWrite,
-            Change::DnsRuleUpdate {
-                id: field_id(org, "change.id", &id)?,
-                rule: rule.spec(org)?,
-            },
+            rule.change(org, Some(field_id(org, "change.id", &id)?))?,
         ),
         ChangeSpec::DnsRuleEnable { id, enabled } => (
             Scope::DnsWrite,

@@ -50,6 +50,6 @@ dns-history-try-another = Try another part of the name.
 dns-history-count = { $shown } of { $total }
 dns-history-show-more = Show more
 dns-notice-blocked = Your organization blocks { $domain }
-dns-notice-list = Blocked by the list { $list }.
+dns-notice-list = Reason: { $list }.
 dns-notice-ask = Ask to unblock
 dns-allowed-for-you = Allowed for you

@@ -28,6 +28,8 @@ pub struct BlockEvent<'a> {
     /// The pinned hash of the list that blocked it; `None` for local rules
     /// and lists loaded without a pin.
     pub pin: Option<&'a [u8; 32]>,
+    /// A rule holds the name itself and asks to tell the person.
+    pub tell: bool,
     /// When.
     pub at: SystemTime,
 }
@@ -305,6 +307,7 @@ mod tests {
             name,
             source,
             pin: None,
+            tell: false,
             at: at(secs),
         });
     }
@@ -422,6 +425,7 @@ mod tests {
             name: "ads.example",
             source: &BlockSource::Local,
             pin: None,
+            tell: false,
             at: at(0),
         });
         assert_eq!(one.names(at(1)).len(), 1);

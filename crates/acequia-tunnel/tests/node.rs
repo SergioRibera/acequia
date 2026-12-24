@@ -313,13 +313,13 @@ impl Phone {
     }
 
     /// The first blocked name the app was told of.
-    fn told_blocked(&self) -> Option<acequia_ipc::dns_history::BlockedByList> {
+    fn told_blocked(&self, name: &str) -> Option<acequia_ipc::dns_history::BlockedByList> {
         self.flow
             .events()
             .iter()
             .filter_map(|event| codec::decode::<Event>(event, 1 << 20).ok())
             .find_map(|event| match event {
-                Event::NameBlocked(blocked) => Some(*blocked),
+                Event::NameBlocked(blocked) if blocked.name == name => Some(*blocked),
                 _ => None,
             })
     }
@@ -1017,6 +1017,60 @@ async fn blocks_until(phone: &Phone, name: &str, blocked: bool) {
     }
 }
 
+/// The names a rule holds are told of once the rule says so, and not
+/// before.
+async fn told_of_a_name_only_if_asked(phone: &Phone) {
+    let rule = DnsRuleSpec {
+        name: "No games".to_owned(),
+        effect: Effect::Block,
+        enabled: true,
+        who: Selector {
+            any_of: vec![Target::Device(phone.device().await)],
+            except: Vec::new(),
+        },
+        lists: Vec::new(),
+        names: vec!["games.example".to_owned()],
+        block_doh: false,
+        schedule: None,
+        until: None,
+    };
+    phone.submit(Change::DnsRuleCreate(rule.clone())).await;
+    blocks_until(phone, "games.example.", true).await;
+    assert!(
+        phone.told_blocked("games.example").is_none(),
+        "a quiet rule told"
+    );
+
+    let AdminReply::DnsRules(rules) = phone.admin(AdminCall::DnsRules).await else {
+        panic!("not rules");
+    };
+    let id = rules
+        .iter()
+        .find(|view| view.rule.name == rule.name)
+        .unwrap()
+        .id;
+    let save = Change::DnsRuleSave {
+        id: Some(id),
+        rule,
+        tell: true,
+    };
+    phone.submit(save).await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let told = loop {
+        // A name told of is not repeated within the hour.
+        phone.resolve_a("www.games.example.").await;
+        if let Some(told) = phone.told_blocked("www.games.example") {
+            break told;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never told");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(told.list.name, "No games");
+
+    phone.submit(Change::DnsRuleDelete { id }).await;
+    dns_rules_until(phone, "one rule", |rules| rules.len() == 1).await;
+}
+
 /// A rule for the phone lets through one name of the list its group
 /// blocks, until it ends by the clock, with no word from the coordinator.
 async fn allowed_for_a_while(phone: &Phone, list: DnsListId, group: GroupId) {
@@ -1184,10 +1238,12 @@ async fn an_imported_list_reaches_the_phones_from_the_coordinator() {
             origin: "Office".to_owned()
         }
     );
-    let told = phone.told_blocked().expect("the app is told");
-    assert_eq!(told.name, "www.social.example");
+    let told = phone
+        .told_blocked("www.social.example")
+        .expect("the app is told");
     assert_eq!(told.list.reason, "Not at work");
 
+    told_of_a_name_only_if_asked(&phone).await;
     allowed_for_a_while(&phone, lists[0].id, group.id).await;
 
     phone.node.stop().await;

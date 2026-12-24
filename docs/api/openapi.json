@@ -2773,6 +2773,13 @@
             "type": "string",
             "description": "1 to 60 characters; people see it when one of its `domains` is what\nblocks."
           },
+          "notify": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Tell people with a notification when one of `domains` is what\nblocks; blocks only. Left out of an update, it stays as it was."
+          },
           "until": {
             "type": [
               "string",

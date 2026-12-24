@@ -19,9 +19,9 @@ topic you are about to change.
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 28 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 11 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 12 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
-| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 11 |
+| [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 8 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
@@ -231,6 +231,7 @@ In each table, oldest first.
 | 2026-12-23 | [Block lists are things of the organization, edited by network administrators; the coordinator keeps a copy](dns.md#12-23-block-lists-are-things-of-the) |
 | 2026-12-23 | [DNS blocks are rules; supersedes per-group lists and DNS profiles](dns.md#12-23-dns-blocks-are-rules) |
 | 2026-12-24 | [A desktop sends every name to the stub while the network blocks names on it](dns.md#12-24-every-name-goes-to-the-stub) |
+| 2026-12-24 | [A rule tells people of the names it blocks only when an administrator says so](dns.md#12-24-a-rule-tells-only-when-asked) |
 
 ### Client service and command line
 
@@ -266,6 +267,7 @@ In each table, oldest first.
 | 2026-12-21 | [Phone round trips: the debug APK's Rust is optimized, the phone tunnel runs on one runtime worker; the rest is the phone's kernel](mobile.md#12-21-phone-round-trips) |
 | 2026-12-22 | [Android backs nothing of the app up, and a new phone starts clean](mobile.md#12-22-android-backs-nothing-up) |
 | 2026-12-23 | [The release APK has a build profile of its own](mobile.md#12-23-the-release-apk-has-a-profile) |
+| 2026-12-24 | [On Android the tunnel's process tells of blocked names](mobile.md#12-24-the-tunnel-tells-of-blocked-names) |
 
 ### App interface
 

@@ -1689,7 +1689,12 @@ impl<C: Clock + 'static> Session<C> {
         let Phase::Streaming(streaming) = &self.phase else {
             return Flow::Continue;
         };
-        let rules = match self.shared.coordinator.dns_rules_of(streaming.device).await {
+        let (telling, rules) = match self
+            .shared
+            .coordinator
+            .told_dns_rules_of(streaming.device)
+            .await
+        {
             Ok(rules) => rules,
             Err(error) => {
                 tracing::debug!(session = %self.id, %error, "DNS rules not read");
@@ -1697,7 +1702,7 @@ impl<C: Clock + 'static> Session<C> {
             }
         };
         // Without its time, which is news every time.
-        let digest = postcard::to_allocvec(&(&rules.lists, &rules.rules))
+        let digest = postcard::to_allocvec(&(&rules.lists, &rules.rules, &telling))
             .map_or([0; 32], |bytes| *blake3::hash(&bytes).as_bytes());
         let Phase::Streaming(streaming) = &mut self.phase else {
             return Flow::Continue;
@@ -1706,6 +1711,12 @@ impl<C: Clock + 'static> Session<C> {
             return Flow::Continue;
         }
         streaming.dns_rules_sent = Some(digest);
+        if !telling.rules.is_empty() {
+            let flow = self.send(ServerMessage::DnsTelling(telling)).await;
+            if !matches!(flow, Flow::Continue) {
+                return flow;
+            }
+        }
         self.send(ServerMessage::DnsRules(rules)).await
     }
 

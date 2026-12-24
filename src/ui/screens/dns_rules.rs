@@ -543,6 +543,35 @@ impl Component for DnsRuleScreen {
             }
             .into_element(),
         );
+        if rule.blocks_names() {
+            let tells = rule.tell;
+            body.push(
+                rows(
+                    p,
+                    vec![
+                        NavRow::new(IconName::Bell, t!("dns-rules-notify"))
+                            .trailing(Trailing::Toggle {
+                                on: tells,
+                                locked: false,
+                            })
+                            .on_press(move || draft.write().rule.tell = !tells)
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
+            );
+            body.push(
+                hint(
+                    if tells {
+                        t!("dns-rules-tells")
+                    } else {
+                        t!("dns-rules-silent")
+                    },
+                    p,
+                )
+                .into_element(),
+            );
+        }
         let wrong_hours = error_for(&errors, Field::Schedule);
         let now = rule
             .schedule
@@ -854,6 +883,17 @@ fn facts(rule: &DnsRuleForm, lists: &[DnsList], clock: &Clock, p: Palette) -> Ve
             |until| clock.moment(until),
         ),
     ));
+    if rule.blocks_names() {
+        items.push(fact(
+            p,
+            t!("dns-rules-notifies"),
+            if rule.tell {
+                t!("dns-rules-notifies-yes").to_owned()
+            } else {
+                t!("dns-rules-notifies-no").to_owned()
+            },
+        ));
+    }
     vec![rows(p, items).into_element()]
 }
 

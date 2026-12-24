@@ -9,7 +9,7 @@ use acequia_core::control::admin::{
     DnsOutcome, DnsRuleRole, DnsRuleSpec, DnsRuleView, Effect as RuleEffect, Field, Selector,
     Target,
 };
-use acequia_core::control::{DnsLevel, DnsListNote, DnsLists, DnsRule, DnsRules};
+use acequia_core::control::{DnsLevel, DnsListNote, DnsLists, DnsRule, DnsRules, DnsTelling};
 use acequia_core::schedule::Schedule;
 use acequia_core::{
     BlocklistFormat, BlocklistRef, DeviceId, DnsListId, DnsRuleId, GroupId, NodeDns, OrgId, UserId,
@@ -170,8 +170,9 @@ impl DnsState {
         }
     }
 
-    /// The rules for `subject` as its node applies them.
-    fn for_node(&self, subject: &Subject, now: i64) -> DnsRules {
+    /// The rules for `subject` as its node applies them, and which tell.
+    fn for_node(&self, subject: &Subject, now: i64) -> (DnsTelling, DnsRules) {
+        let mut telling = DnsTelling::default();
         let mut told = DnsRules {
             now,
             ..DnsRules::default()
@@ -198,6 +199,13 @@ impl DnsState {
             if lists.is_empty() && rule.names.is_empty() && !rule.block_doh {
                 continue;
             }
+            if row.tell
+                && rule.effect == RuleEffect::Block
+                && !rule.names.is_empty()
+                && let Ok(at) = u16::try_from(told.rules.len())
+            {
+                telling.rules.push(at);
+            }
             told.rules.push(DnsRule {
                 label: if rule.names.is_empty() {
                     String::new()
@@ -213,7 +221,7 @@ impl DnsState {
                 until: rule.until,
             });
         }
-        told
+        (telling, told)
     }
 }
 
@@ -343,6 +351,7 @@ fn filter_rule(rule: &DnsRuleSpec, level: DnsLevel, lists: Vec<usize>) -> Option
             .transpose()
             .ok()?,
         until: rule.until,
+        tell: false,
     })
 }
 
@@ -460,6 +469,7 @@ fn what_it_says(format: BlocklistFormat, content: &[u8], name: &str) -> Option<B
             block_doh: false,
             schedule: None,
             until: None,
+            tell: false,
         })
         .build();
     let found = whole.consider(name, 0);
@@ -489,6 +499,27 @@ fn subject(id: DnsRuleId, group: Option<GroupId>) -> String {
     }
 }
 
+/// The change that writes the rule `id` whole.
+const fn saved(id: DnsRuleId, rule: DnsRuleSpec, tell: bool) -> Change {
+    Change::DnsRuleSave {
+        id: Some(id),
+        rule,
+        tell,
+    }
+}
+
+/// `change` as answers show it: older apps do not read
+/// [`Change::DnsRuleSave`].
+pub(super) fn shown(change: Change) -> Change {
+    match change {
+        Change::DnsRuleSave {
+            id: Some(id), rule, ..
+        } => Change::DnsRuleUpdate { id, rule },
+        Change::DnsRuleSave { id: None, rule, .. } => Change::DnsRuleCreate(rule),
+        change => change,
+    }
+}
+
 impl<C: Clock> Coordinator<C> {
     pub(super) async fn dns_rule_views(&self) -> Result<AdminReply, AdminError> {
         let mut tx = self.store.read().await?;
@@ -505,12 +536,34 @@ impl<C: Clock> Coordinator<C> {
         Ok(AdminReply::DnsRules(views))
     }
 
+    /// The rules that tell when one of their names blocks.
+    pub(super) async fn dns_rules_telling(&self) -> Result<AdminReply, AdminError> {
+        let mut tx = self.store.read().await?;
+        let rows = tx.dns_rules(self.org).await?;
+        tx.commit().await?;
+        Ok(AdminReply::DnsRulesTelling(
+            rows.iter()
+                .filter(|row| row.tell)
+                .map(|row| row.id)
+                .collect(),
+        ))
+    }
+
     /// The DNS rules for `node`.
     ///
     /// # Errors
     ///
     /// [`Error::Compile`], [`Error::Store`].
     pub async fn dns_rules_of(&self, node: DeviceId) -> Result<DnsRules, Error> {
+        Ok(self.told_dns_rules_of(node).await?.1)
+    }
+
+    /// The DNS rules for `node`, and which of them tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`], [`Error::Store`].
+    pub async fn told_dns_rules_of(&self, node: DeviceId) -> Result<(DnsTelling, DnsRules), Error> {
         let now = self.now().0;
         self.on_snapshot(move |snapshot| {
             snapshot.dns.for_node(&Subject::device(snapshot, node), now)
@@ -668,14 +721,19 @@ impl<C: Clock> Coordinator<C> {
         match change {
             Change::DnsRuleCreate(spec) => {
                 let id = DnsRuleId::random(self.org).map_err(Error::Randomness)?;
-                self.prepare_dns_rule_edit(tx, id, spec, &rows, version)
+                self.prepare_dns_rule_edit(tx, id, (spec, None), &rows, version)
                     .await
             }
             Change::DnsRuleUpdate { id, rule } => {
-                if id.org() != self.org {
-                    return Err(AdminError::NotFound);
-                }
-                self.prepare_dns_rule_edit(tx, id, rule, &rows, version)
+                self.prepare_dns_rule_edit(tx, id, (rule, None), &rows, version)
+                    .await
+            }
+            Change::DnsRuleSave { id, rule, tell } => {
+                let id = match id {
+                    Some(id) => id,
+                    None => DnsRuleId::random(self.org).map_err(Error::Randomness)?,
+                };
+                self.prepare_dns_rule_edit(tx, id, (rule, Some(tell)), &rows, version)
                     .await
             }
             Change::DnsRuleDelete { id } => {
@@ -690,7 +748,7 @@ impl<C: Clock> Coordinator<C> {
                     },
                     version,
                 );
-                prepared.set_inverse(Change::DnsRuleUpdate { id, rule: old.rule });
+                prepared.set_inverse(saved(id, old.rule, old.tell));
                 Ok(prepared)
             }
             Change::DnsRuleEnable { id, enabled } => {
@@ -737,15 +795,19 @@ impl<C: Clock> Coordinator<C> {
         Ok(())
     }
 
-    /// A rule created, or edited when there is one with `id`.
+    /// A rule created, or edited when there is one with `id`; without a
+    /// word on whether it tells, that stays as it is.
     async fn prepare_dns_rule_edit(
         &self,
         tx: &mut Tx,
         id: DnsRuleId,
-        spec: DnsRuleSpec,
+        (spec, tell): (DnsRuleSpec, Option<bool>),
         rows: &[DnsRuleRow],
         version: u64,
     ) -> Result<Prepared, AdminError> {
+        if id.org() != self.org {
+            return Err(AdminError::NotFound);
+        }
         let old = rows.iter().find(|row| row.id == id);
         let others: usize = rows
             .iter()
@@ -753,7 +815,11 @@ impl<C: Clock> Coordinator<C> {
             .map(|row| row.rule.names.len())
             .sum();
         let rule = self.checked_rule(tx, spec, others).await?;
-        if old.is_some_and(|old| old.rule == rule && !old.expired) {
+        // Only a rule that blocks names of its own has something to tell.
+        let tell = tell.unwrap_or_else(|| old.is_some_and(|old| old.tell))
+            && rule.effect == RuleEffect::Block
+            && !rule.names.is_empty();
+        if old.is_some_and(|old| old.rule == rule && old.tell == tell && !old.expired) {
             return Err(AdminError::NoChange);
         }
         if old.is_none() && rows.len() >= DNS_RULES_MAX {
@@ -762,6 +828,7 @@ impl<C: Clock> Coordinator<C> {
         let row = DnsRuleRow {
             id,
             rule: rule.clone(),
+            tell,
             expired: false,
             group: None,
             created_at: old.map_or_else(|| self.now(), |old| old.created_at),
@@ -770,17 +837,11 @@ impl<C: Clock> Coordinator<C> {
         };
         let group = old.and_then(|old| old.group).or_else(|| row.plain_group());
         let (verb, inverse) = match old {
-            Some(old) => (
-                "Edited",
-                Change::DnsRuleUpdate {
-                    id,
-                    rule: old.rule.clone(),
-                },
-            ),
+            Some(old) => ("Edited", saved(id, old.rule.clone(), old.tell)),
             None => ("Added", Change::DnsRuleDelete { id }),
         };
         let mut prepared = Prepared::new(
-            Change::DnsRuleUpdate { id, rule },
+            saved(id, rule, tell),
             subject(id, group),
             format!("{verb} the DNS rule {}.", row.rule.name),
             Effect::DnsRule {

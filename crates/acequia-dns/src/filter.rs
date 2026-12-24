@@ -68,14 +68,24 @@ pub enum BlockResponse {
 /// What the DoH endpoints are attributed to.
 static LOCAL: BlockSource = BlockSource::Local;
 
+/// What blocks a name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Blocked<'a> {
+    pub(crate) source: &'a BlockSource,
+    /// The pinned hash of the list that holds the name, when one does.
+    pub(crate) pin: Option<&'a [u8; 32]>,
+    /// The rule itself holds the name and asks to tell of it.
+    pub(crate) tell: bool,
+}
+
 /// What the filter decided for a name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Verdict<'a> {
     /// Resolve normally.
     Pass,
     /// Answer with the configured [`BlockResponse`]; the rule came from
-    /// this source, a pinned list's hash when it is one.
-    Block(&'a BlockSource, Option<&'a [u8; 32]>),
+    /// this source.
+    Block(Blocked<'a>),
     /// Resolve normally: an allowed domain overrode a list that would
     /// have blocked the name; the entry, when one of this filter's
     /// allowed domains (not a list's own exception) did.
@@ -145,6 +155,8 @@ pub struct FilterRule {
     pub schedule: Option<Schedule>,
     /// When it ends (Unix seconds).
     pub until: Option<i64>,
+    /// Asks to tell the person when it blocks a name of `names`.
+    pub tell: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +169,7 @@ struct Compiled {
     block_doh: bool,
     schedule: Option<Schedule>,
     until: Option<i64>,
+    tell: bool,
 }
 
 impl Compiled {
@@ -350,9 +363,14 @@ impl Filter {
         let timed = found
             .iter()
             .any(|one| rule_of(one).is_some_and(Compiled::timed));
+        // Between two as strong, the one that asks to tell of the name.
+        let rank = |one: &Considered| {
+            let tells = one.list.is_none() && !one.doh && rule_of(one).is_some_and(|by| by.tell);
+            (one.strength(), tells)
+        };
         let mut winner: Option<&Considered> = None;
         for one in found.iter().filter(|one| one.active) {
-            if winner.is_none_or(|best| one.strength() > best.strength()) {
+            if winner.is_none_or(|best| rank(one) > rank(best)) {
                 winner = Some(one);
             }
         }
@@ -369,10 +387,22 @@ impl Filter {
                     Verdict::Pass
                 }
             }
-            Some(one) if one.doh => Verdict::Block(&LOCAL, None),
+            Some(one) if one.doh => Verdict::Block(Blocked {
+                source: &LOCAL,
+                pin: None,
+                tell: false,
+            }),
             Some(one) => match (one.list.and_then(|at| self.lists.get(at)), rule_of(one)) {
-                (Some(list), _) => Verdict::Block(&list.source, list.pin.as_ref()),
-                (None, Some(rule)) => Verdict::Block(&rule.source, None),
+                (Some(list), _) => Verdict::Block(Blocked {
+                    source: &list.source,
+                    pin: list.pin.as_ref(),
+                    tell: false,
+                }),
+                (None, Some(rule)) => Verdict::Block(Blocked {
+                    source: &rule.source,
+                    pin: None,
+                    tell: rule.tell,
+                }),
                 (None, None) => Verdict::Pass,
             },
         };
@@ -519,6 +549,7 @@ impl FilterBuilder {
             block_doh,
             schedule: None,
             until: None,
+            tell: false,
         };
         if rules.is_empty() && (!lists.is_empty() || block_doh) {
             rules.push(always(
@@ -562,6 +593,7 @@ impl FilterBuilder {
                 block_doh: rule.block_doh && !rule.allow,
                 schedule: rule.schedule,
                 until: rule.until,
+                tell: rule.tell && !rule.allow,
             })
             .collect();
         Filter {
@@ -629,6 +661,15 @@ mod tests {
         );
     }
 
+    /// Blocked by `source`, with nothing to tell.
+    const fn by(source: &BlockSource) -> Verdict<'_> {
+        Verdict::Block(Blocked {
+            source,
+            pin: None,
+            tell: false,
+        })
+    }
+
     #[test]
     fn lists_merge_and_allowlist_overrides() {
         let filter = Filter::builder()
@@ -637,14 +678,8 @@ mod tests {
             .allow("ok.ads.example")
             .unwrap()
             .build();
-        assert_eq!(
-            filter.check("ads.example", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
-        assert_eq!(
-            filter.check("x.tracker.example", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
+        assert_eq!(filter.check("ads.example", 0).verdict, by(&LOCAL));
+        assert_eq!(filter.check("x.tracker.example", 0).verdict, by(&LOCAL));
         assert_eq!(
             filter.check("ok.ads.example", 0).verdict,
             Verdict::Overridden(Some("ok.ads.example"))
@@ -670,10 +705,7 @@ mod tests {
             filter.check("cdn.ads.example", 0).verdict,
             Verdict::Overridden(None)
         );
-        assert_eq!(
-            filter.check("ads.example", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
+        assert_eq!(filter.check("ads.example", 0).verdict, by(&LOCAL));
     }
 
     #[test]
@@ -685,18 +717,9 @@ mod tests {
             .blocklist(list("ads.example\ntracker.example\n").with_origin("https://two.example"))
             .block_doh_endpoints(true)
             .build();
-        assert_eq!(
-            filter.check("ads.example", 0).verdict,
-            Verdict::Block(&first, None)
-        );
-        assert_eq!(
-            filter.check("x.tracker.example", 0).verdict,
-            Verdict::Block(&second, None)
-        );
-        assert_eq!(
-            filter.check("dns.google", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
+        assert_eq!(filter.check("ads.example", 0).verdict, by(&first));
+        assert_eq!(filter.check("x.tracker.example", 0).verdict, by(&second));
+        assert_eq!(filter.check("dns.google", 0).verdict, by(&LOCAL));
         assert_eq!(filter.block_rules(), 2 + DOH_ENDPOINTS.len());
     }
 
@@ -707,18 +730,12 @@ mod tests {
             Verdict::Pass
         );
         let filter = Filter::builder().block_doh_endpoints(true).build();
-        assert_eq!(
-            filter.check("dns.google", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
+        assert_eq!(filter.check("dns.google", 0).verdict, by(&LOCAL));
         assert_eq!(
             filter.check("mozilla.cloudflare-dns.com", 0).verdict,
-            Verdict::Block(&LOCAL, None)
+            by(&LOCAL)
         );
-        assert_eq!(
-            filter.check("mask.icloud.com", 0).verdict,
-            Verdict::Block(&LOCAL, None)
-        );
+        assert_eq!(filter.check("mask.icloud.com", 0).verdict, by(&LOCAL));
         let allowed = Filter::builder()
             .block_doh_endpoints(true)
             .allow("dns.google")
@@ -726,7 +743,7 @@ mod tests {
             .build();
         assert_eq!(
             allowed.check("dns.google", 0).verdict,
-            Verdict::Block(&LOCAL, None),
+            by(&LOCAL),
             "allowing a name opens no way around the filter"
         );
     }
@@ -746,7 +763,42 @@ mod tests {
             block_doh: false,
             schedule: None,
             until: None,
+            tell: false,
         }
+    }
+
+    #[test]
+    fn a_name_is_told_only_by_the_rule_that_asks_for_it() {
+        let named = |tell, lists, level| FilterRule {
+            names: vec!["games.example".to_owned()],
+            lists,
+            tell,
+            ..rule(false, level)
+        };
+        let tells = |rules: Vec<FilterRule>, name: &str| {
+            let filter = rules
+                .into_iter()
+                .fold(Filter::builder(), FilterBuilder::rule)
+                .blocklist(list("games.example\nads.example\n"))
+                .build();
+            match filter.check(name, 0).verdict {
+                Verdict::Block(by) => by.tell,
+                Verdict::Pass | Verdict::Overridden(_) | Verdict::Canary => false,
+            }
+        };
+        let quiet = || named(false, vec![0], DnsLevel::Group);
+        let telling = || named(true, vec![0], DnsLevel::Group);
+        assert!(!tells(vec![quiet()], "games.example"));
+        assert!(tells(vec![telling()], "www.games.example"));
+        assert!(tells(vec![quiet(), telling()], "games.example"));
+        assert!(!tells(vec![telling()], "ads.example"), "its lists say it");
+        assert!(
+            !tells(
+                vec![telling(), named(false, Vec::new(), DnsLevel::Person)],
+                "games.example"
+            ),
+            "the closer rule decides, and it is quiet"
+        );
     }
 
     fn blocked(filter: &Filter, name: &str, now: i64) -> bool {

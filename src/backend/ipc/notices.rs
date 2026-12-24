@@ -460,7 +460,12 @@ pub(super) fn name_blocked(
         } else {
             "acequia://dns".to_owned()
         },
-        NoticeChannel::Os,
+        // Android runs the tunnel in a process that outlives the app.
+        if cfg!(target_os = "android") {
+            NoticeChannel::Tunnel
+        } else {
+            NoticeChannel::Os
+        },
     )
 }
 
@@ -572,7 +577,7 @@ mod tests {
             told.title,
             "facebook.com está bloqueado por tu organización"
         );
-        assert_eq!(told.body, "Lo bloquea la lista Redes sociales.");
+        assert_eq!(told.body, "Motivo: Redes sociales.");
         assert_eq!(told.action.as_deref(), Some("Solicitar desbloqueo"));
         assert_eq!(told.link, "acequia://dns/ask/facebook.com");
         blocked.list.requests = false;

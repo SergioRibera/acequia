@@ -22,7 +22,8 @@ use acequia_core::{
 use crate::on_demand::{NegativeCache, Pairs, matches};
 use crate::reassembly::{ChunkError, Reassembly, Step};
 use crate::{
-    ConnectReply, Credentials, Disconnect, Event, Held, RequestError, SessionConfig, Stop,
+    ConnectReply, Credentials, Disconnect, Event, Held, NodeDnsRules, RequestError, SessionConfig,
+    Stop,
 };
 
 /// Requests awaiting an answer, at most.
@@ -79,7 +80,7 @@ pub(crate) enum Action {
     /// The lists the node's DNS filter applies, in words.
     DnsLists(acequia_core::control::DnsLists),
     /// The DNS rules for the node.
-    DnsRules(acequia_core::control::DnsRules),
+    DnsRules(NodeDnsRules),
 }
 
 /// The answer to a request.
@@ -128,6 +129,8 @@ pub(crate) struct State {
     negative: NegativeCache,
     pending: HashMap<RequestId, Pending>,
     next_request: u32,
+    /// Which of the DNS rules about to arrive tell.
+    dns_telling: Vec<u16>,
 }
 
 impl State {
@@ -170,6 +173,7 @@ impl State {
             negative: NegativeCache::new(config.negative_lookup_ttl),
             pending: HashMap::new(),
             next_request: 0,
+            dns_telling: Vec::new(),
         }
     }
 
@@ -204,6 +208,7 @@ impl State {
     pub(crate) fn connection_lost(&mut self) {
         self.reassembly.discard();
         self.pending.clear();
+        self.dns_telling.clear();
     }
 
     /// Answers the coordinator's hello: the version to speak and the
@@ -367,7 +372,17 @@ impl State {
             ServerMessage::AnalyticsAck(ack) => Ok(vec![Action::AnalyticsAck(ack.through)]),
             ServerMessage::RuleTags(tags) => Ok(vec![Action::RuleTags(tags)]),
             ServerMessage::DnsLists(lists) => Ok(vec![Action::DnsLists(lists)]),
-            ServerMessage::DnsRules(rules) => Ok(vec![Action::DnsRules(rules)]),
+            ServerMessage::DnsTelling(telling) => {
+                self.dns_telling = telling.rules;
+                Ok(Vec::new())
+            }
+            ServerMessage::DnsRules(rules) => {
+                let telling = std::mem::take(&mut self.dns_telling);
+                Ok(vec![Action::DnsRules(NodeDnsRules {
+                    rules: Arc::new(rules),
+                    telling: telling.into_iter().map(usize::from).collect(),
+                })])
+            }
             ServerMessage::RotateDeviceKey(due) => Ok(vec![Action::Emit(Event::KeyRotationDue {
                 overlap: std::time::Duration::from_secs(due.overlap_secs.into()),
             })]),

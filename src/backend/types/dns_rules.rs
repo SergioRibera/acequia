@@ -23,6 +23,16 @@ pub struct DnsRuleForm {
     pub schedule: Option<Schedule>,
     /// When it ends, in Unix seconds.
     pub until: Option<i64>,
+    /// Tells the person when one of `names` is what blocks.
+    pub tell: bool,
+}
+
+impl DnsRuleForm {
+    /// Whether it blocks names of its own, which is what it can tell of.
+    #[must_use]
+    pub fn blocks_names(&self) -> bool {
+        self.effect == Effect::Block && !self.names.is_empty()
+    }
 }
 
 impl Default for DnsRuleForm {
@@ -37,6 +47,7 @@ impl Default for DnsRuleForm {
             block_doh: false,
             schedule: None,
             until: None,
+            tell: false,
         }
     }
 }

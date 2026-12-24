@@ -76,7 +76,9 @@ pub(super) fn describe(
         Change::DnsRuleUpdate { rule, .. } if fallback.starts_with("Added ") => {
             t!("backend-added-dns-rule", rule = rule.name)
         }
-        Change::DnsRuleUpdate { rule, .. } => t!("backend-edited-dns-rule", rule = rule.name),
+        Change::DnsRuleUpdate { rule, .. } | Change::DnsRuleSave { rule, .. } => {
+            t!("backend-edited-dns-rule", rule = rule.name)
+        }
         Change::DnsRuleDelete { .. } => t!(
             "backend-deleted-dns-rule",
             rule = named(fallback, "Deleted the DNS rule ")

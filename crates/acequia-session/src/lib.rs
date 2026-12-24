@@ -72,6 +72,7 @@ mod socket;
 mod state;
 mod targets;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -541,6 +542,16 @@ enum Command {
     Shutdown,
 }
 
+/// The DNS rules for the device ([`Session::dns_rules`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeDnsRules {
+    /// The rules.
+    pub rules: Arc<DnsRules>,
+    /// Positions of the ones that tell the person when a name of theirs
+    /// blocks; none from a coordinator that does not say.
+    pub telling: BTreeSet<usize>,
+}
+
 /// Handle to a running control session.
 #[derive(Debug)]
 pub struct Session {
@@ -553,7 +564,7 @@ pub struct Session {
     analytics: watch::Receiver<Option<AnalyticsPolicy>>,
     rule_tags: watch::Receiver<Option<Arc<RuleTags>>>,
     dns_lists: watch::Receiver<Option<Arc<DnsLists>>>,
-    dns_rules: watch::Receiver<Option<Arc<DnsRules>>>,
+    dns_rules: watch::Receiver<Option<Arc<NodeDnsRules>>>,
 }
 
 impl Session {
@@ -798,7 +809,7 @@ impl Session {
     /// each session, with the coordinator's time, and whenever the rules
     /// change.
     #[must_use]
-    pub fn dns_rules(&self) -> watch::Receiver<Option<Arc<DnsRules>>> {
+    pub fn dns_rules(&self) -> watch::Receiver<Option<Arc<NodeDnsRules>>> {
         self.dns_rules.clone()
     }
 

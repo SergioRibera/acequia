@@ -1,11 +1,11 @@
 //! `/api/v1/dns`: block lists, DNS rules and why a name is blocked.
 
 use acequia_core::control::admin::{
-    AdminCall, AdminReply, DnsExplanation as ExplanationView, DnsListSource, DnsListView,
+    AdminCall, AdminReply, Change, DnsExplanation as ExplanationView, DnsListSource, DnsListView,
     DnsOutcome, DnsRuleRole, DnsRuleSpec, DnsRuleView, Effect, ScheduleSpec, Selector, Target,
 };
 use acequia_core::schedule::Schedule;
-use acequia_core::{Id, IdKind, OrgId};
+use acequia_core::{DnsRuleId, Id, IdKind, OrgId};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -139,6 +139,10 @@ pub struct DnsRuleBody {
     /// Also block public DNS-over-HTTPS servers; blocks only.
     #[serde(default)]
     pub block_encrypted_dns: bool,
+    /// Tell people with a notification when one of `domains` is what
+    /// blocks; blocks only. Left out of an update, it stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
     /// Days, hours and time zone it applies in, as
     /// `mon-fri 09:00-18:00 Europe/Madrid`; `null` for always.
     #[serde(default)]
@@ -153,7 +157,7 @@ const fn on() -> bool {
 }
 
 impl DnsRuleBody {
-    pub(crate) fn of(rule: DnsRuleSpec) -> Self {
+    pub(crate) fn of(rule: DnsRuleSpec, tell: bool) -> Self {
         Self {
             name: rule.name,
             effect: match rule.effect {
@@ -166,6 +170,7 @@ impl DnsRuleBody {
             lists: rule.lists.into_iter().map(id).collect(),
             domains: rule.names,
             block_encrypted_dns: rule.block_doh,
+            notify: Some(tell),
             hours: rule
                 .schedule
                 .as_ref()
@@ -175,7 +180,18 @@ impl DnsRuleBody {
         }
     }
 
-    pub(super) fn spec(self, org: OrgId) -> Result<DnsRuleSpec, Fail> {
+    /// The change that writes it, as the rule `id` or as a new one.
+    pub(super) fn change(self, org: OrgId, id: Option<DnsRuleId>) -> Result<Change, Fail> {
+        let tell = self.notify;
+        let rule = self.spec(org)?;
+        Ok(match (tell, id) {
+            (Some(tell), id) => Change::DnsRuleSave { id, rule, tell },
+            (None, Some(id)) => Change::DnsRuleUpdate { id, rule },
+            (None, None) => Change::DnsRuleCreate(rule),
+        })
+    }
+
+    fn spec(self, org: OrgId) -> Result<DnsRuleSpec, Fail> {
         let schedule: Option<ScheduleSpec> = self
             .hours
             .map(|text| {
@@ -235,11 +251,11 @@ pub struct DnsRule {
     pub broken: bool,
 }
 
-impl From<DnsRuleView> for DnsRule {
-    fn from(view: DnsRuleView) -> Self {
+impl DnsRule {
+    fn of(view: DnsRuleView, telling: &[DnsRuleId]) -> Self {
         Self {
             id: id(view.id),
-            rule: DnsRuleBody::of(view.rule),
+            rule: DnsRuleBody::of(view.rule, telling.contains(&view.id)),
             expired: view.expired,
             active: view.active,
             changes_at: view.changes_at.map(time),
@@ -333,11 +349,18 @@ pub(super) async fn lists<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, F
 /// DNS rules and whether each applies now. Needs `rules:read`; `POST
 /// /changes` edits them.
 pub(super) async fn rules<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, Fail> {
+    let telling = match admin_call(ctx, AdminCall::DnsRulesTelling).await? {
+        AdminReply::DnsRulesTelling(telling) => telling,
+        reply => return Err(unexpected(&reply)),
+    };
     match admin_call(ctx, AdminCall::DnsRules).await? {
         AdminReply::DnsRules(rules) => Reply::json(
             StatusCode::OK,
             &Page {
-                items: rules.into_iter().map(DnsRule::from).collect(),
+                items: rules
+                    .into_iter()
+                    .map(|view| DnsRule::of(view, &telling))
+                    .collect(),
                 next_cursor: None,
             },
         ),

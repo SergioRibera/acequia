@@ -56,6 +56,9 @@ fn a_rule_is_written() {
     h.type_text("https://www.YouTube.com/watch, vimeo.com");
     h.click("Listo");
     assert!(h.has("vimeo.com, www.youtube.com"), "{:?}", h.texts());
+    h.reveal("Avisar al bloquear");
+    h.click_toggle_of("Avisar al bloquear");
+    h.shot("dns-rule-notify");
     h.reveal("Siempre");
     h.click("Siempre");
     h.click("Solo en horario");
@@ -76,6 +79,12 @@ fn a_rule_is_written() {
     let hours = rule.form.schedule.expect("hours");
     assert_eq!(hours.zone, "America/La_Paz");
     assert!(rule.form.until.is_some());
+    assert!(rule.form.tell);
+    assert!(
+        rules(&h)
+            .iter()
+            .all(|one| !one.form.tell || one.id == rule.id)
+    );
 }
 
 /// What is no name is told and nothing of what was pasted is lost.

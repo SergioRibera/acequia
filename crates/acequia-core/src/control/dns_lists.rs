@@ -95,3 +95,12 @@ pub struct DnsRule {
     /// When it ends (Unix seconds).
     pub until: Option<i64>,
 }
+
+/// The rules that tell the person when a name of [`DnsRule::names`] is
+/// what blocks ([`super::ServerMessage::DnsTelling`]). Lists have their own
+/// switch ([`DnsListNote::notify`]).
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct DnsTelling {
+    /// Positions in [`DnsRules::rules`] of the message that follows.
+    pub rules: Vec<u16>,
+}

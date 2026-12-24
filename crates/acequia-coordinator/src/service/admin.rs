@@ -326,6 +326,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::DnsProfiles
         | AdminCall::DnsLists
         | AdminCall::DnsRules
+        | AdminCall::DnsRulesTelling
         | AdminCall::DnsExplain { .. }
         | AdminCall::DnsGroupFilter { .. }
         | AdminCall::DnsListPart { .. }
@@ -510,6 +511,7 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsProfileCreate { profile } => self.create_dns_profile(profile).await,
             AdminCall::DnsLists => self.dns_list_views().await,
             AdminCall::DnsRules => self.dns_rule_views().await,
+            AdminCall::DnsRulesTelling => self.dns_rules_telling().await,
             AdminCall::DnsExplain { who, name } => self.explain_dns(who, &name, None).await,
             AdminCall::DnsGroupFilter { group } => self.dns_group_filter_view(group).await,
             AdminCall::DnsListRefresh { id } => self.refresh_dns_list(id).await,
@@ -1028,6 +1030,10 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsRules => {
                 caller.require(Permission::Read)?;
                 self.dns_rule_views().await
+            }
+            AdminCall::DnsRulesTelling => {
+                caller.require(Permission::Read)?;
+                self.dns_rules_telling().await
             }
             AdminCall::DnsExplain { who, name } => {
                 caller.require(Permission::Read)?;

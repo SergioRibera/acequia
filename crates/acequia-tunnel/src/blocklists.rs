@@ -173,6 +173,8 @@ struct Pinned {
 #[derive(Debug, Clone)]
 struct Governed {
     rules: Arc<DnsRules>,
+    /// Positions of the rules that tell.
+    telling: BTreeSet<usize>,
     clock_ahead: i64,
 }
 
@@ -181,6 +183,7 @@ impl PartialEq for Governed {
     fn eq(&self, other: &Self) -> bool {
         self.rules.lists == other.rules.lists
             && self.rules.rules == other.rules.rules
+            && self.telling == other.telling
             && self.clock_ahead.abs_diff(other.clock_ahead) <= CLOCK_SLACK_SECS.unsigned_abs()
     }
 }
@@ -228,7 +231,8 @@ impl Pinned {
             .rules
             .iter()
             .take(DnsRules::MAX)
-            .filter_map(|rule| {
+            .enumerate()
+            .filter_map(|(position, rule)| {
                 let schedule = match &rule.schedule {
                     None => None,
                     Some(spec) => match Schedule::try_from(spec) {
@@ -254,6 +258,7 @@ impl Pinned {
                     block_doh: rule.block_doh,
                     schedule,
                     until: rule.until,
+                    tell: by.telling.contains(&position),
                 })
             })
             .collect();
@@ -290,12 +295,17 @@ impl Told {
                 .unwrap_or_default()
                 .then(|| rules.borrow_and_update().clone())
                 .flatten();
-            if let Some(rules) = held {
+            if let Some(held) = held {
+                let rules = Arc::clone(&held.rules);
                 let clock_ahead = rules.now.saturating_sub(crate::block_notices::unix_seconds(
                     std::time::SystemTime::now(),
                 ));
                 (*shared).borrow().set_dns_rules(&rules, clock_ahead);
-                let governed = Some(Governed { rules, clock_ahead });
+                let governed = Some(Governed {
+                    rules,
+                    telling: held.telling.clone(),
+                    clock_ahead,
+                });
                 self.pins.send_if_modified(|current| {
                     let changed = current.rules != governed;
                     if changed {
@@ -594,6 +604,7 @@ mod tests {
     fn governed(rules: Vec<DnsRule>) -> Pinned {
         Pinned {
             rules: Some(Governed {
+                telling: BTreeSet::new(),
                 rules: Arc::new(DnsRules {
                     now: 0,
                     lists: Vec::new(),
