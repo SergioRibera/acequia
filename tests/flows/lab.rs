@@ -427,8 +427,7 @@ fn lab_blocks_an_imported_list_with_a_rule() {
 #[test]
 fn lab_admin_dns_and_exit_nodes() {
     let lab = Lab::start();
-    let h = open(&lab, Tab::Admin, Route::DnsAdmin, "Listas de bloqueo");
-    assert!(h.has("lists.example: ads.txt"), "{:?}", h.texts());
+    let _ = open(&lab, Tab::Admin, Route::DnsAdmin, "lists.example: ads.txt");
     let _ = open(
         &lab,
         Tab::Admin,

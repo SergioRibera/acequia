@@ -78,7 +78,13 @@ impl Control {
     /// An organization letting devices join as `enrollment` says.
     async fn start_with(dir: &std::path::Path, domain: &str, enrollment: Enrollment) -> Self {
         let clock = TestClock::default();
-        let store = Store::connect("sqlite::memory:", 1).await.unwrap();
+        // A file: a database in memory lasts as long as its only connection,
+        // which a replica stopped in the middle of a query closes.
+        std::fs::create_dir_all(dir.join(domain)).unwrap();
+        let file = dir.join(domain).join("coordinator.db");
+        let store = Store::connect(&format!("sqlite://{}?mode=rwc", file.display()), 4)
+            .await
+            .unwrap();
         store.migrate().await.unwrap();
         let key_file = OrgKeyFile::from(dir.join(domain).join("org.key"));
         let admin = Arc::new(
