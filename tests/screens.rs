@@ -1245,5 +1245,11 @@ fn membership_and_linking() {
             |b| b.with_world(|w| w.unlink_account(&["Google"])),
             &["Vinculá una cuenta", "Continuar con Google"],
         );
+        shoot(
+            &format!("A02-primeros-pasos{suffix}"),
+            form(admin(Route::Admin)),
+            |b| b.with_world(|w| w.just_set_up()),
+            &["Primeros pasos", "Vinculá tu cuenta"],
+        );
     }
 }

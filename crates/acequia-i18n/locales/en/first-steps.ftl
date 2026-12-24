@@ -1,0 +1,9 @@
+first-steps-title = First steps
+first-steps-hide = Hide
+first-steps-done = Done
+first-steps-link = Link your account
+first-steps-link-body = To sign in with it on your other devices.
+first-steps-rule = Create the first rule
+first-steps-rule-body = Without rules, no device reaches another. Start from a template.
+first-steps-device = Add another device
+first-steps-device-body = Create an invitation and scan its code. For one of yours, choose "Someone already on the network".

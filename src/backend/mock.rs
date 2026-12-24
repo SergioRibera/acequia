@@ -2333,9 +2333,16 @@ impl Backend for MockBackend {
         self.read(|w| AdminOverview {
             approvals: u32::try_from(w.approvals.len()).unwrap_or(u32::MAX),
             active_invites: 5,
-            users: 24 + u32::try_from(w.users.len()).unwrap_or(0).saturating_sub(4),
+            users: match w.users.len() {
+                1 => 1,
+                listed => 24 + u32::try_from(listed).unwrap_or(0).saturating_sub(4),
+            },
             groups: 6 + u32::try_from(w.groups.len()).unwrap_or(0).saturating_sub(5),
-            rules: u32::try_from(w.rules.len()).unwrap_or(u32::MAX) + 6,
+            rules: if w.rules.is_empty() {
+                0
+            } else {
+                u32::try_from(w.rules.len()).unwrap_or(u32::MAX) + 6
+            },
             requests: u32::try_from(
                 w.requests
                     .iter()
@@ -3955,6 +3962,13 @@ impl MockWorld<'_> {
         account.email = None;
         account.provider = None;
         account.providers = providers.iter().map(|&p| p.to_owned()).collect();
+    }
+    /// An organization just set up: the owner, one device, no rules.
+    pub fn just_set_up(&mut self) {
+        self.unlink_account(&["Google"]);
+        self.0.account.devices = 1;
+        self.0.users.truncate(1);
+        self.0.rules.clear();
     }
     pub fn clear_rules(&mut self) {
         self.0.rules.clear();

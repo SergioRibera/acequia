@@ -9,6 +9,7 @@ pub mod dns;
 pub mod dns_lists;
 pub mod dns_rules;
 pub mod ended;
+pub mod first_steps;
 pub mod integrations;
 pub mod invites;
 pub mod join;

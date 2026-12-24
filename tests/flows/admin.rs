@@ -100,6 +100,39 @@ fn a_member_without_an_account_links_one() {
     assert!(!h.has("Continuar con Google"), "{:?}", h.texts());
 }
 
+/// A new organization walks its owner through the first steps; each one is
+/// marked when it is done, and hiding them lasts.
+#[test]
+fn a_new_owner_is_guided() {
+    let start = || Harness::with(admin(Route::Admin), |b| b.with_world(|w| w.just_set_up()));
+    let mut h = start();
+    for step in [
+        "Primeros pasos",
+        "Vinculá tu cuenta",
+        "Creá la primera regla",
+        "Sumá otro dispositivo",
+    ] {
+        assert!(h.has(step), "{step}: {:?}", h.texts());
+    }
+    assert!(!h.has("Listo"));
+    h.click("Creá la primera regla");
+    assert!(
+        h.has("Cada persona a sus propios dispositivos"),
+        "{:?}",
+        h.texts()
+    );
+    let mut h = start();
+    h.click("Vinculá tu cuenta");
+    h.click("Continuar con Google");
+    h.click_at(24., 28.);
+    assert!(h.has("Listo"), "{:?}", h.texts());
+    h.click("Ocultar");
+    assert!(!h.has("Primeros pasos"), "{:?}", h.texts());
+
+    let h = Harness::new(admin(Route::Admin));
+    assert!(!h.has("Primeros pasos"), "{:?}", h.texts());
+}
+
 /// A group name taken is refused in the dialog, which stays open.
 #[test]
 fn a_taken_group_name_is_refused() {

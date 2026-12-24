@@ -33,6 +33,8 @@ pub struct LocalSettings {
     pub update_told: String,
     /// When (Unix seconds).
     pub update_told_at: u64,
+    /// The owner hid the first steps of a new organization.
+    pub first_steps_hidden: bool,
     /// The language picked in Ajustes ("Idioma").
     pub language: LanguageChoice,
 }
@@ -47,6 +49,7 @@ impl Default for LocalSettings {
             background_banner_snoozed_until: 0,
             update_told: String::new(),
             update_told_at: 0,
+            first_steps_hidden: false,
             language: LanguageChoice::System,
         }
     }
@@ -95,6 +98,9 @@ impl Saved {
                 "background_flow_done" => {
                     local.background_flow_done = flag().unwrap_or(local.background_flow_done);
                 }
+                "first_steps_hidden" => {
+                    local.first_steps_hidden = flag().unwrap_or(local.first_steps_hidden);
+                }
                 "update_told" => value.clone_into(&mut local.update_told),
                 "update_told_at" => {
                     local.update_told_at = value.parse().unwrap_or(local.update_told_at);
@@ -126,7 +132,8 @@ impl Saved {
             "theme = {theme}\nlanguage = {}\nnotices = {}\nautostart = {}\n\
              xiaomi_autostart_confirmed = {}\nbackground_flow_done = {}\n\
              background_banner_snoozed_until = {}\n\
-             update_told = {}\nupdate_told_at = {}\n",
+             update_told = {}\nupdate_told_at = {}\n\
+             first_steps_hidden = {}\n",
             local.language.key(),
             local.notifications,
             local.autostart,
@@ -135,6 +142,7 @@ impl Saved {
             local.background_banner_snoozed_until,
             local.update_told,
             local.update_told_at,
+            local.first_steps_hidden,
         )
     }
 }
@@ -209,6 +217,7 @@ mod tests {
                 background_banner_snoozed_until: 1_766_000_000,
                 update_told: "1.1.0".to_owned(),
                 update_told_at: 1_766_000_100,
+                first_steps_hidden: true,
                 language: LanguageChoice::Spanish,
             },
         };

@@ -1,0 +1,9 @@
+first-steps-title = Primeros pasos
+first-steps-hide = Ocultar
+first-steps-done = Listo
+first-steps-link = Vinculá tu cuenta
+first-steps-link-body = Para entrar con ella en tus otros dispositivos.
+first-steps-rule = Creá la primera regla
+first-steps-rule-body = Sin reglas, ningún dispositivo llega a otro. Empezá por una plantilla.
+first-steps-device = Sumá otro dispositivo
+first-steps-device-body = Creá una invitación y escaneá su código. Para uno tuyo, elegí "Alguien que ya está en la red".

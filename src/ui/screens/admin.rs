@@ -54,6 +54,8 @@ impl Component for AdminHome {
             .as_ref()
             .and_then(|s| s.admin)
             .is_some_and(|roles| roles.owner);
+        let account = use_load(|b| b.account());
+        let guided = owner && !store.settings.read().first_steps_hidden;
         let analytics = super::analytics::offered(&backend, store);
         let body = loaded(
             &overview.state.read(),
@@ -61,7 +63,14 @@ impl Component for AdminHome {
             move || overview.reload(),
             |o| {
                 let go = move |route: Route| move || store.go(route.clone());
-                vec![
+                let guide = account
+                    .state
+                    .read()
+                    .ready()
+                    .filter(|_| guided)
+                    .and_then(|account| super::first_steps::guide(store, account, o, p));
+                let mut out: Vec<Element> = guide.into_iter().collect();
+                out.extend([
                     rows(
                         p,
                         vec![
@@ -184,7 +193,8 @@ impl Component for AdminHome {
                         .collect(),
                     )
                     .into_element(),
-                ]
+                ]);
+                out
             },
         );
         page(root_header(store), body, None)
