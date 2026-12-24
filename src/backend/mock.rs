@@ -38,14 +38,14 @@ use crate::backend::types::{
     ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, Field, FieldError,
     GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact, InfraNode,
     Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership, InviteState,
-    InviteUses, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
-    NewProvider, Notice, OrgSettings, Page, Peer, PeerAccess, PeerDetail, PeerPath, PendingAction,
-    PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview, Protocol, Provider,
-    ReauthDevice, ReauthSettings, Reauthentication, RequestDetail, RequestId, RequestStatus, Role,
-    RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind, RuleList, Schedule,
-    SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId, StaleInfo, Status,
-    Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail, UserId, UserState,
-    UserSummary, Verdict, Warning,
+    InviteUses, JoinProblem, Mailbox, MembershipChange, Moment, MyDevice, NetworkId, Networks,
+    NewInvite, NewProvider, Notice, OrgSettings, Page, Peer, PeerAccess, PeerDetail, PeerPath,
+    PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview,
+    Protocol, Provider, ReauthDevice, ReauthSettings, Reauthentication, RequestDetail, RequestId,
+    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
+    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
+    StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
+    UserId, UserState, UserSummary, Verdict, Warning,
 };
 use crate::backend::types::{
     Ask, AskBox, AskId, AskSubject, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping,
@@ -199,6 +199,8 @@ struct World {
     network_admins: Vec<RoleMember>,
     shares: Vec<Share>,
     next_id: u32,
+    /// People who joined or left a group, by name.
+    moved: Vec<(GroupId, String, bool)>,
     /// What the next `join` answers instead of registering (E01 to E04).
     join_failure: Option<JoinProblem>,
     /// Saved networks (page 09) and the switch under way.
@@ -1343,6 +1345,7 @@ impl World {
                 },
             ],
             next_id: 10_000,
+            moved: Vec::new(),
             join_failure: None,
             networks: Networks::default(),
             switch: None,
@@ -2704,19 +2707,54 @@ impl Backend for MockBackend {
                 .take(3)
                 .cloned()
                 .collect();
+            let mut members: Vec<String> =
+                ["Sergio Ribera", "Lucía Gómez", "Ana Ruiz", "ci-runner-04"]
+                    .map(Into::into)
+                    .into();
+            for (_, name, joined) in w.moved.iter().filter(|(group, ..)| *group == id) {
+                members.retain(|member| member != name);
+                if *joined {
+                    members.insert(0, name.clone());
+                }
+            }
             Ok(GroupDetail {
                 managed_by: w.scim.manager_of(id),
                 zone: format!("*.{}.acme.example", summary.name),
-                members: vec![
-                    "Sergio Ribera".into(),
-                    "Lucía Gómez".into(),
-                    "Ana Ruiz".into(),
-                    "ci-runner-04".into(),
-                ],
-                members_total: summary.people.max(4),
+                members_total: summary
+                    .people
+                    .max(u32::try_from(members.len()).unwrap_or(u32::MAX)),
+                members,
                 rules,
                 summary,
             })
+        })
+    }
+
+    fn change_membership(&self, changes: Vec<MembershipChange>) -> Pending<Submitted> {
+        self.change(move |w| {
+            for change in &changes {
+                let group = w
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.id == change.group)
+                    .ok_or_else(|| BackendError::Refused("ese grupo ya no existe".into()))?;
+                let user = w
+                    .users
+                    .iter_mut()
+                    .find(|u| u.id == change.user)
+                    .ok_or_else(|| BackendError::Refused("ese usuario ya no existe".into()))?;
+                user.groups.retain(|name| *name != group.name);
+                if change.join {
+                    user.groups.push(group.name.clone());
+                    group.people += 1;
+                } else {
+                    group.people = group.people.saturating_sub(1);
+                }
+                w.moved
+                    .retain(|(id, name, _)| *id != change.group || *name != user.name);
+                w.moved.push((change.group, user.name.clone(), change.join));
+            }
+            Ok(Submitted::Applied { version: 41 })
         })
     }
 
@@ -3908,6 +3946,15 @@ impl MockWorld<'_> {
             detail.revision += 1;
             note.clone_into(&mut detail.note);
         }
+    }
+    /// Leaves the account without a provider behind it, on a network that
+    /// offers `providers`.
+    pub fn unlink_account(&mut self, providers: &[&str]) {
+        let account = &mut self.0.account;
+        account.guest = false;
+        account.email = None;
+        account.provider = None;
+        account.providers = providers.iter().map(|&p| p.to_owned()).collect();
     }
     pub fn clear_rules(&mut self) {
         self.0.rules.clear();

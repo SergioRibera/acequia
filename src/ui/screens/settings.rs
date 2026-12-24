@@ -361,15 +361,19 @@ impl Component for AccountScreen {
                     }
                     .into_element(),
                 ];
-                if a.guest {
+                if a.unlinked() && (a.guest || !a.providers.is_empty()) {
                     out.push(
                         Banner::new(
                             Tone::Info,
                             t!("settings-link-account"),
-                            t!(
-                                "settings-your-device-moves-to-your-real",
-                                devices = a.devices
-                            ),
+                            if a.guest {
+                                t!(
+                                    "settings-your-device-moves-to-your-real",
+                                    devices = a.devices
+                                )
+                            } else {
+                                t!("settings-link-to-sign-in-elsewhere").into()
+                            },
                         )
                         .into_element(),
                     );

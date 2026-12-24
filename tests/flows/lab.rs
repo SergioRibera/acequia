@@ -276,6 +276,33 @@ fn lab_admin_people_and_groups() {
     assert!(h.has("1 activa"), "{:?}", h.texts());
 }
 
+/// A person joins a group from the group and leaves it from the person.
+#[test]
+fn lab_admin_changes_who_is_in_a_group() {
+    let lab = Lab::start();
+    let mut h = open(&lab, Tab::Admin, Route::Groups, "lab");
+    h.click("lab");
+    h.wait_for("Reglas que lo usan");
+    h.click("Agregar");
+    h.wait_for("ana");
+    h.click("ana");
+    h.click("Guardar 1 cambio");
+    h.wait_for("Cambios guardados");
+    h.wait_for("Miembros, 2");
+    let mut h = open(&lab, Tab::Admin, Route::Users, "ana");
+    h.click("ana");
+    h.wait_for("lab");
+    h.click("Grupos");
+    h.wait_for("Grupos de ana");
+    h.wait_for("lab");
+    h.click("lab");
+    h.click("Guardar 1 cambio");
+    h.wait_for("Cambios guardados");
+    let mut h = open(&lab, Tab::Admin, Route::Groups, "lab");
+    h.click("lab");
+    h.wait_for("Miembros, 1");
+}
+
 /// Invitaciones: listed ones by their `aq-` selector; a new one on a
 /// coordinator without public endpoints shows its code once.
 #[test]

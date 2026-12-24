@@ -355,6 +355,16 @@ pub struct Account {
     pub providers: Vec<String>,
 }
 
+impl Account {
+    /// Whether no provider's account is behind it yet, so its person can
+    /// link one: guests, and members an administrator or the first
+    /// invitation created.
+    #[must_use]
+    pub const fn unlinked(&self) -> bool {
+        self.guest || (self.email.is_none() && self.provider.is_none())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MyDevice {
     pub id: DeviceId,
@@ -736,6 +746,14 @@ pub struct UserDetail {
     pub invite: Option<String>,
     pub joined: Ago,
     pub devices: Vec<MyDevice>,
+}
+
+/// A person joining or leaving a group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MembershipChange {
+    pub group: GroupId,
+    pub user: UserId,
+    pub join: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

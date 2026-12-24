@@ -73,3 +73,4 @@ settings-language-system = Sistema
 language-name-en = English
 language-name-es = Español
 settings-privacy = Privacidad
+settings-link-to-sign-in-elsewhere = Con tu cuenta vinculada sumás otros dispositivos entrando con ella, sin invitación.

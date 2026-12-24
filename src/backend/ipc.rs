@@ -44,11 +44,11 @@ use crate::backend::types::{
     DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsInfo, Enrollment, ExitChoice,
     ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail, GroupId,
     GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite, InviteId,
-    InviteInfo, JoinProblem, Mailbox, Moment, MyDevice, NetworkId, Networks, NewInvite,
-    NewProvider, OrgSettings, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion, Preview,
-    RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId, RuleList,
-    SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, Target, TargetKind,
-    UserDetail, UserId, UserSummary,
+    InviteInfo, JoinProblem, Mailbox, MembershipChange, Moment, MyDevice, NetworkId, Networks,
+    NewInvite, NewProvider, OrgSettings, Peer, PeerDetail, PeerPath, PickScope, PolicyVersion,
+    Preview, RequestDetail, RequestId, Role, RoleDetail, RoleSummary, Rule, RuleFilter, RuleId,
+    RuleList, SearchResults, SelfExplanation, Share, Status, Submitted, SwitchOutcome, Target,
+    TargetKind, UserDetail, UserId, UserSummary,
 };
 use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
 use crate::backend::types::{
@@ -1266,9 +1266,8 @@ impl Backend for IpcBackend {
         let joining = Arc::clone(&self.joining);
         Box::pin(async move {
             let mut account = account.await?;
-            if account.guest {
-                // M18 offers the network's providers to link the guest
-                // account to.
+            if account.unlinked() {
+                // M18 offers the network's providers to link the account to.
                 account.providers = sign_in::providers(&client, &joining).await;
             }
             Ok(account)
@@ -1593,6 +1592,9 @@ impl Backend for IpcBackend {
     }
     fn delete_group(&self, id: GroupId) -> Pending<()> {
         admin::delete_group(&self.admin(), id)
+    }
+    fn change_membership(&self, changes: Vec<MembershipChange>) -> Pending<Submitted> {
+        admin::change_membership(&self.admin(), changes)
     }
     fn org_settings(&self) -> Pending<OrgSettings> {
         admin::org_settings(&self.admin())

@@ -76,3 +76,4 @@ settings-language-system = System
 language-name-en = English
 language-name-es = Español
 settings-privacy = Privacy
+settings-link-to-sign-in-elsewhere = With your account linked, you add other devices by signing in with it, without an invitation.

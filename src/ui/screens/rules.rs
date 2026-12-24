@@ -384,11 +384,17 @@ fn templates(store: Store, p: Palette) -> Rect {
         }
     };
     let base = Draft::new_rule().rule;
+    let org = store
+        .status
+        .read()
+        .as_ref()
+        .map(|s| s.org.clone())
+        .unwrap_or_default();
     let own = Rule {
         who: Selector {
             any_of: vec![Target::Org {
-                name: "acme.example".into(),
-                devices: 312,
+                name: org.clone(),
+                devices: 0,
             }],
             except: vec![],
         },
@@ -399,19 +405,10 @@ fn templates(store: Store, p: Palette) -> Rect {
         ..base.clone()
     };
     let admins = Rule {
-        who: Selector {
-            any_of: vec![Target::Group {
-                id: crate::backend::GroupId(22),
-                name: "admins".into(),
-                people: 2,
-                devices: 4,
-            }],
-            except: vec![],
-        },
         reaches: Selector {
             any_of: vec![Target::Org {
-                name: "acme.example".into(),
-                devices: 312,
+                name: org,
+                devices: 0,
             }],
             except: vec![],
         },

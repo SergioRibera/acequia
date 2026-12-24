@@ -12,6 +12,7 @@ pub mod ended;
 pub mod integrations;
 pub mod invites;
 pub mod join;
+pub mod membership;
 pub mod network;
 pub mod networks;
 pub mod onboarding;
@@ -92,6 +93,8 @@ pub fn screen(route: &Route) -> Element {
         Route::User(id) => admin::UserScreen { id }.into_element(),
         Route::Groups => admin::GroupsScreen.into_element(),
         Route::Group(id) => admin::GroupScreen { id }.into_element(),
+        Route::GroupPeople(group) => membership::GroupPeopleScreen { group }.into_element(),
+        Route::PersonGroups(user) => membership::PersonGroupsScreen { user }.into_element(),
         Route::PersonDevice { user, device } => {
             admin::PersonDeviceScreen { user, device }.into_element()
         }

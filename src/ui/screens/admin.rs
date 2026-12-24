@@ -559,7 +559,7 @@ impl Component for UserScreen {
                             vec![
                                 NavRow::new(IconName::Users, t!("admin-groups"))
                                     .value(s.groups.join(", "))
-                                    .on_press(move || store.go(Route::Groups))
+                                    .on_press(move || store.go(Route::PersonGroups(id)))
                                     .into_element(),
                                 NavRow::new(IconName::Phone, t!("admin-devices"))
                                     .trailing(Trailing::Count(s.devices))
@@ -586,7 +586,7 @@ impl Component for UserScreen {
                 }
                 chips = chips.child(AddLink {
                     label: t!("admin-add").into(),
-                    on_press: Action::new(move || store.go(Route::Groups)),
+                    on_press: Action::new(move || store.go(Route::PersonGroups(id))),
                 });
                 out.push(chips.into_element());
                 out.push(section(t!("admin-devices"), p).into_element());
@@ -938,7 +938,7 @@ impl Component for GroupScreen {
                 if g.managed_by.is_none() {
                     members = members.child(AddLink {
                         label: t!("admin-add").into(),
-                        on_press: Action::new(move || store.go(Route::Users)),
+                        on_press: Action::new(move || store.go(Route::GroupPeople(id))),
                     });
                 }
                 let rename = {

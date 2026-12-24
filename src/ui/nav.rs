@@ -104,6 +104,10 @@ pub enum Route {
     User(UserId),
     Groups,
     Group(GroupId),
+    /// Who is in a group.
+    GroupPeople(GroupId),
+    /// The groups a person is in.
+    PersonGroups(UserId),
     Rules,
     RuleEditor,
     PickWho {
@@ -274,6 +278,8 @@ impl Route {
                 | Self::VpnPermission(_)
                 | Self::PickInviteTarget
                 | Self::PickInviteGroups
+                | Self::GroupPeople(_)
+                | Self::PersonGroups(_)
                 | Self::PickInviteExpiry
                 | Self::NetworkDetail(_)
                 | Self::RenameNetwork(_)

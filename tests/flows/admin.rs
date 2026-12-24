@@ -48,6 +48,58 @@ fn create_and_rename_a_group() {
     assert!(h.has("ventas-norte"), "{:?}", h.texts());
 }
 
+/// A12: "Agregar" opens the people of the group; the one picked is in it
+/// after saving.
+#[test]
+fn add_a_person_to_a_group_from_the_group() {
+    let mut h = Harness::new(admin(Route::Groups));
+    h.click_header_action();
+    h.click("Por ejemplo, devs");
+    h.type_text("ventas");
+    h.click("Crear grupo");
+    h.wait(4_500);
+    h.click("Agregar");
+    assert!(h.has("Personas de ventas"), "{:?}", h.texts());
+    h.click("Martín Paz");
+    h.click("Guardar 1 cambio");
+    assert!(h.has("Cambios guardados"), "{:?}", h.texts());
+    assert!(h.has("Reglas que lo usan"), "{:?}", h.texts());
+    assert!(h.has("Martín Paz"), "{:?}", h.texts());
+}
+
+/// A09: "Agregar" opens the groups of the person, and takes them out too.
+#[test]
+fn change_the_groups_of_a_person_from_the_person() {
+    let mut h = Harness::new(admin(Route::User(UserId(4))));
+    for present in [true, false] {
+        h.click("Agregar");
+        assert!(h.has("Grupos de Martín Paz"), "{:?}", h.texts());
+        h.click_last("devs");
+        h.click("Guardar 1 cambio");
+        assert!(h.has("Cambios guardados"), "{:?}", h.texts());
+        assert_eq!(h.has("devs"), present, "{:?}", h.texts());
+        h.wait(4_500);
+    }
+}
+
+/// The first owner has no provider's account behind them: Cuenta offers
+/// the network's providers, as it does to guests.
+#[test]
+fn a_member_without_an_account_links_one() {
+    let mut h = Harness::with(
+        Opts {
+            mock: MockConfig::default().scenario(Scenario::Admin),
+            start: Some((Tab::Settings, Route::Account)),
+            ..Opts::default()
+        },
+        |b| b.with_world(|w| w.unlink_account(&["Google"])),
+    );
+    assert!(h.has("Vinculá una cuenta"), "{:?}", h.texts());
+    h.click("Continuar con Google");
+    assert!(h.has("Cuenta vinculada"), "{:?}", h.texts());
+    assert!(!h.has("Continuar con Google"), "{:?}", h.texts());
+}
+
 /// A group name taken is refused in the dialog, which stays open.
 #[test]
 fn a_taken_group_name_is_refused() {

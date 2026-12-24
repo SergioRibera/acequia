@@ -1219,3 +1219,31 @@ fn join_on_phones() {
     assert!(h.has("Escanear QR"), "{:?}", h.texts());
     h.shot("MJ05-pegar-o-escanear-movil");
 }
+
+/// Who is in a group, from the group and from the person, and the account
+/// of a member nobody's provider stands behind.
+#[test]
+fn membership_and_linking() {
+    use acequia::backend::{GroupId, UserId};
+    for (suffix, on_phone) in [("", false), ("-movil", true)] {
+        let form = |o| if on_phone { phone(o) } else { o };
+        shoot(
+            &format!("A12-personas-del-grupo{suffix}"),
+            form(admin(Route::GroupPeople(GroupId(10)))),
+            |_| {},
+            &["Personas de devs", "Listo"],
+        );
+        shoot(
+            &format!("A09-grupos-de-la-persona{suffix}"),
+            form(admin(Route::PersonGroups(UserId(4)))),
+            |_| {},
+            &["Grupos de Martín Paz", "Listo"],
+        );
+        shoot(
+            &format!("M18-cuenta-sin-vincular{suffix}"),
+            form(opts(Scenario::Admin, Some((Tab::Settings, Route::Account)))),
+            |b| b.with_world(|w| w.unlink_account(&["Google"])),
+            &["Vinculá una cuenta", "Continuar con Google"],
+        );
+    }
+}

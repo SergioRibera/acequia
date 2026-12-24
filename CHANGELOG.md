@@ -14,6 +14,12 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 - The app installed with Nix starts with the session: its autostart entry
   named the program without the libraries it needs.
+- Adding people to a group works, from the group and from the person: both
+  buttons only opened the other list.
+- The first owner, and members an administrator created, link their account
+  with a provider from Settings, Account; only guests were offered it.
+- The access rule templates no longer carry example names; "Admins to the
+  whole network" named a group that does not exist.
 
 ## [0.1.0] - 2026-12-23
 

@@ -583,7 +583,7 @@ impl Component for PickTargetScreen {
     }
 }
 
-fn person_phrase(u: &UserSummary) -> String {
+pub(super) fn person_phrase(u: &UserSummary) -> String {
     let devices = match u.devices {
         1 => t!("invites-1-device").to_owned(),
         n => t!("invites-devices", n = n),
@@ -595,7 +595,7 @@ fn person_phrase(u: &UserSummary) -> String {
     }
 }
 
-fn group_phrase(g: &GroupSummary) -> String {
+pub(super) fn group_phrase(g: &GroupSummary) -> String {
     let people = match g.people {
         0 => None,
         1 => Some(t!("invites-1-person").to_owned()),

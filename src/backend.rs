@@ -231,6 +231,9 @@ pub trait Backend {
     fn create_group(&self, name: String) -> Pending<GroupId>;
     fn rename_group(&self, id: GroupId, name: String) -> Pending<()>;
     fn delete_group(&self, id: GroupId) -> Pending<()>;
+    /// People joining and leaving groups, one after the other; stops at
+    /// the first refusal. Asks for approval when any of them needs it.
+    fn change_membership(&self, changes: Vec<MembershipChange>) -> Pending<Submitted>;
     fn org_settings(&self) -> Pending<OrgSettings>;
     fn set_org_settings(&self, settings: OrgSettings) -> Pending<OrgSettings>;
     fn infrastructure(&self) -> Pending<Infrastructure>;

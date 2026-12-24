@@ -1190,6 +1190,38 @@ const fn app_settings(settings: &core::OrgSettings) -> app::OrgSettings {
     }
 }
 
+/// People joining and leaving groups.
+pub(super) fn change_membership(
+    admin: &Admin,
+    changes: Vec<app::MembershipChange>,
+) -> Pending<Submitted> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let me = a.me().await?;
+        let mut last = None;
+        for change in changes {
+            let submitted = a
+                .submit_core(
+                    core::Change::Membership {
+                        group: a.remote_group(change.group)?,
+                        member: core::Member::User(a.remote_user(change.user)?),
+                        join: change.join,
+                    },
+                    String::new(),
+                )
+                .await?;
+            // One that waits for approval is what the person has to know.
+            if !matches!(last, Some(core::Submitted::Requested { .. })) {
+                last = Some(submitted);
+            }
+        }
+        let last = last.ok_or_else(|| {
+            BackendError::Refused(t!("backend-there-s-nothing-to-change").to_owned())
+        })?;
+        Ok(a.submitted(&me, &last).await)
+    })
+}
+
 pub(super) fn delete_group(admin: &Admin, id: app::GroupId) -> Pending<()> {
     admin.run(async move |a| {
         let group = a.remote_group(id)?;
