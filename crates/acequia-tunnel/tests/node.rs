@@ -25,12 +25,13 @@ use acequia_coordinator::store::Store;
 use acequia_coordinator::{ClaimTarget, Coordinator, NewInvite, NewInviteTarget};
 use acequia_core::control::admin::{
     AdminCall, AdminReply, Change, DNS_LIST_PART_SIZE, DnsGroupFilter, DnsListSource, DnsListSpec,
-    Effect, Role, RuleSpec, Selector, Submitted, Target,
+    DnsRuleSpec, DnsRuleView, Effect, Role, RuleSpec, ScheduleSpec, Selector, Submitted, Target,
 };
 use acequia_core::{
-    BlocklistFormat, CoordinatorEndpoint, DeviceId, DeviceName, InviteLink, OrgDomain, OrgPrefix,
-    PostureCheck, PostureValue, StaticKeypair,
+    BlocklistFormat, CoordinatorEndpoint, DeviceId, DeviceName, DnsListId, GroupId, InviteLink,
+    OrgDomain, OrgPrefix, PostureCheck, PostureValue, StaticKeypair,
 };
+use acequia_ipc::dns_history::DnsRuleInfo;
 use acequia_ipc::tunnel::{AppMessage, StartOptions};
 use acequia_ipc::{
     CoordinatorTarget, DnsStatus, Event, ExitNode, ExitUse, IpcError, LoginState, PeerPath,
@@ -982,6 +983,107 @@ async fn upload(phone: &Phone, content: &[u8]) -> [u8; 32] {
     blake3
 }
 
+/// The DNS rules in force on `phone`, once `ready` accepts them.
+async fn dns_rules_until(
+    phone: &Phone,
+    what: &str,
+    ready: impl Fn(&[DnsRuleInfo]) -> bool,
+) -> Vec<DnsRuleInfo> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let Reply::DnsRules(rules) = phone.request(Request::DnsRules).await else {
+            panic!("not rules");
+        };
+        if ready(&rules) {
+            return rules;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never {what}: {rules:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Waits until the phone blocks `name`, or stops blocking it.
+async fn blocks_until(phone: &Phone, name: &str, blocked: bool) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while (phone.resolve_a(name).await == [Ipv4Addr::UNSPECIFIED]) != blocked {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{name}: never blocked = {blocked}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A rule for the phone lets through one name of the list its group
+/// blocks, until it ends by the clock, with no word from the coordinator.
+async fn allowed_for_a_while(phone: &Phone, list: DnsListId, group: GroupId) {
+    let held = dns_rules_until(phone, "one rule", |rules| rules.len() == 1).await;
+    assert_eq!(held[0].lists, ["Office"]);
+    assert!(!held[0].allows && !held[0].personal);
+
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let until = i64::try_from(seconds).unwrap() + 4;
+    phone
+        .submit(Change::DnsRuleCreate(DnsRuleSpec {
+            name: "Campaign".to_owned(),
+            effect: Effect::Allow,
+            enabled: true,
+            who: Selector {
+                any_of: vec![Target::Device(phone.device().await)],
+                except: Vec::new(),
+            },
+            lists: Vec::new(),
+            names: vec!["social.example".to_owned()],
+            block_doh: false,
+            schedule: None,
+            until: Some(until),
+        }))
+        .await;
+    let told = dns_rules_until(phone, "allowed", |rules| rules.len() == 2).await;
+    let own = told.iter().find(|rule| rule.allows).unwrap();
+    assert!(own.personal);
+    assert_eq!(own.names, ["social.example"]);
+    // By this device's clock, within the second both clocks are read in.
+    assert!(own.until.unwrap().abs_diff(until) <= 1);
+
+    blocks_until(phone, "social.example.", false).await;
+    blocks_until(phone, "site-1.example.", true).await;
+    dns_rules_until(phone, "over", |rules| rules.iter().all(|rule| !rule.allows)).await;
+    blocks_until(phone, "social.example.", true).await;
+
+    // Closed at this hour, the group's rule blocks nothing.
+    let view = |rules: Vec<DnsRuleView>| {
+        rules
+            .into_iter()
+            .find(|view| view.rule.lists == [list])
+            .unwrap()
+    };
+    let AdminReply::DnsRules(rules) = phone.admin(AdminCall::DnsRules).await else {
+        panic!("not rules");
+    };
+    let own = view(rules);
+    assert_eq!(own.rule.who.any_of, [Target::Group(group)]);
+    let mut rule = own.rule;
+    let minute = u16::try_from(seconds / 60 % (24 * 60)).unwrap();
+    rule.schedule = Some(ScheduleSpec {
+        days: 0b111_1111,
+        from: (minute + 120) % (24 * 60),
+        to: (minute + 180) % (24 * 60),
+        zone: "Etc/UTC".to_owned(),
+    });
+    phone
+        .submit(Change::DnsRuleUpdate { id: own.id, rule })
+        .await;
+    dns_rules_until(phone, "closed", <[DnsRuleInfo]>::is_empty).await;
+    blocks_until(phone, "site-1.example.", false).await;
+}
+
 /// An administrator's phone imports a list from a file, which no address
 /// serves: the phone takes the coordinator's copy, blocks its names, shows
 /// the list by its name and tells the app what it blocked.
@@ -1085,6 +1187,8 @@ async fn an_imported_list_reaches_the_phones_from_the_coordinator() {
     let told = phone.told_blocked().expect("the app is told");
     assert_eq!(told.name, "www.social.example");
     assert_eq!(told.list.reason, "Not at work");
+
+    allowed_for_a_while(&phone, lists[0].id, group.id).await;
 
     phone.node.stop().await;
     control.stop().await;

@@ -20,7 +20,7 @@ impl Tx {
              (SELECT COUNT(*) FROM groups WHERE org = $1) AS groups, \
              (SELECT COUNT(*) FROM devices WHERE org = $1 AND revoked_at IS NULL \
               AND pending = 0) AS devices, \
-             (SELECT COUNT(DISTINCT url) FROM group_blocklists WHERE org = $1) AS lists",
+             (SELECT COUNT(DISTINCT list) FROM dns_rule_lists WHERE org = $1) AS lists",
         )
         .bind(org_blob(org))
         .fetch_one(&mut *self.inner)

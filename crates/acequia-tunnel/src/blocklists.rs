@@ -4,8 +4,8 @@
 //! Lists come from the on-disk cache when their pinned hash is there and are
 //! downloaded and verified otherwise (`acequia_dns::Fetcher`). The lists that
 //! load are applied at once; the others are retried with exponential backoff
-//! (1 minute up to 1 hour) until they load or the pinned set changes. The
-//! A list its URL no longer serves as pinned, or imported from a file, comes
+//! (1 minute up to 1 hour) until they load or the pinned set changes. A list
+//! its URL no longer serves as pinned, or imported from a file, comes
 //! from the coordinator's copy instead. The
 //! previous filter stays active until its replacement is built, and cached
 //! lists no longer pinned are pruned after each pass.
@@ -14,6 +14,10 @@
 //! ([`BlocklistLimits::max_rules`], 8 bytes each in the filter): lists are
 //! taken in the pinned order while they fit, and a list that does not fit
 //! is reported as refused and not retried until the pins change.
+//!
+//! A coordinator with DNS rules sends them over the session
+//! ([`DnsRules`]); they replace the netmap's lists and allowed names, and
+//! the filter follows their hours by itself, by the coordinator's clock.
 
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
@@ -21,8 +25,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use acequia_core::BlocklistRef;
+use acequia_core::control::DnsRules;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply};
-use acequia_dns::{Fetcher, Filter, Resolver, UrlOrigin};
+use acequia_core::schedule::Schedule;
+use acequia_dns::{Blocklist, Fetcher, Filter, FilterBuilder, FilterRule, Resolver, UrlOrigin};
 use acequia_ipc::BlocklistStatus;
 use acequia_session::{AdminCallError, Session};
 use tokio::sync::watch;
@@ -40,6 +46,8 @@ const PART_TIMEOUT: Duration = Duration::from_secs(30);
 /// in a row are taken.
 const PART_PAUSE: Duration = Duration::from_secs(1);
 const PART_WAITS: u32 = 30;
+/// How far the clocks may drift apart before the filter is made again.
+const CLOCK_SLACK_SECS: i64 = 5;
 
 /// How much of the pinned lists a device takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,7 +119,7 @@ impl Blocklists {
                 current.lists.clone_from(lists);
                 current.allowed.clone_from(allowed);
             }
-            changed
+            changed && current.rules.is_none()
         });
     }
 }
@@ -129,6 +137,94 @@ struct Pinned {
     allowed: BTreeSet<String>,
     /// Also block public DNS-over-HTTPS.
     block_doh: bool,
+    /// What replaces all of the above.
+    rules: Option<Governed>,
+}
+
+/// The coordinator's rules and how far ahead its clock is, in seconds.
+#[derive(Debug, Clone)]
+struct Governed {
+    rules: Arc<DnsRules>,
+    clock_ahead: i64,
+}
+
+/// Equal when the filter they make is.
+impl PartialEq for Governed {
+    fn eq(&self, other: &Self) -> bool {
+        self.rules.lists == other.rules.lists
+            && self.rules.rules == other.rules.rules
+            && self.clock_ahead.abs_diff(other.clock_ahead) <= CLOCK_SLACK_SECS.unsigned_abs()
+    }
+}
+
+impl Eq for Governed {}
+
+impl Pinned {
+    /// The lists to load.
+    fn wanted(&self) -> BTreeSet<BlocklistRef> {
+        self.rules.as_ref().map_or_else(
+            || self.lists.clone(),
+            |by| by.rules.lists.iter().cloned().collect(),
+        )
+    }
+
+    /// The filter over the lists that loaded.
+    fn filter(&self, lists: Vec<Blocklist>) -> Filter {
+        let Some(by) = &self.rules else {
+            return lists
+                .into_iter()
+                .fold(Filter::builder(), FilterBuilder::blocklist)
+                .allow_domains(self.allowed.iter().map(String::as_str))
+                .block_doh_endpoints(self.block_doh)
+                .build();
+        };
+        let at = |position: &u16| {
+            let pin = &by.rules.lists.get(usize::from(*position))?.blake3;
+            lists.iter().position(|list| list.pin() == Some(pin))
+        };
+        let rules: Vec<FilterRule> = by
+            .rules
+            .rules
+            .iter()
+            .take(DnsRules::MAX)
+            .filter_map(|rule| {
+                let schedule = match &rule.schedule {
+                    None => None,
+                    Some(spec) => match Schedule::try_from(spec) {
+                        Ok(schedule) => Some(schedule),
+                        // A zone this build does not know: blocking at all
+                        // hours is the safe side, allowing is not.
+                        Err(error) if !rule.allows => {
+                            tracing::warn!(%error, "DNS rule with unreadable hours applies always");
+                            None
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "DNS rule with unreadable hours left out");
+                            return None;
+                        }
+                    },
+                };
+                Some(FilterRule {
+                    label: rule.label.clone(),
+                    allow: rule.allows,
+                    level: rule.level,
+                    lists: rule.lists.iter().filter_map(at).collect(),
+                    names: rule.names.clone(),
+                    block_doh: rule.block_doh,
+                    schedule,
+                    until: rule.until,
+                })
+            })
+            .collect();
+        let builder = rules
+            .into_iter()
+            .fold(Filter::builder(), FilterBuilder::rule);
+        lists
+            .into_iter()
+            .fold(builder, FilterBuilder::blocklist)
+            .clock_ahead(by.clock_ahead)
+            .build()
+    }
 }
 
 /// Follows the coordinator's description of the lists.
@@ -146,7 +242,27 @@ impl Told {
         S: Borrow<Shared> + Send + Sync + ?Sized + 'static,
     {
         let mut lists = session.dns_lists();
+        let mut rules = session.dns_rules();
         loop {
+            let held = rules
+                .has_changed()
+                .unwrap_or_default()
+                .then(|| rules.borrow_and_update().clone())
+                .flatten();
+            if let Some(rules) = held {
+                let clock_ahead = rules.now.saturating_sub(crate::block_notices::unix_seconds(
+                    std::time::SystemTime::now(),
+                ));
+                (*shared).borrow().set_dns_rules(&rules, clock_ahead);
+                let governed = Some(Governed { rules, clock_ahead });
+                self.pins.send_if_modified(|current| {
+                    let changed = current.rules != governed;
+                    if changed {
+                        current.rules = governed;
+                    }
+                    changed
+                });
+            }
             let held = lists.borrow_and_update().clone();
             if let Some(held) = held {
                 (*shared).borrow().set_dns_lists(&held);
@@ -160,10 +276,17 @@ impl Told {
                 self.pins.send_if_modified(|current| {
                     let changed = current.block_doh != held.block_doh;
                     current.block_doh = held.block_doh;
-                    changed
+                    changed && current.rules.is_none()
                 });
             }
-            if lists.changed().await.is_err() {
+            let changed = tokio::select! {
+                changed = lists.changed() => changed,
+                changed = rules.changed() => {
+                    rules.mark_changed();
+                    changed
+                }
+            };
+            if changed.is_err() {
                 return;
             }
         }
@@ -245,7 +368,9 @@ impl Loader {
             let failed = if let Some(fetcher) = &self.fetcher {
                 self.load(fetcher, &pinned, copies_held).await
             } else {
-                (self.report)(statuses(&pinned.lists, |_| {
+                // Names of rules need no download.
+                self.resolver.set_filter(pinned.filter(Vec::new()));
+                (self.report)(statuses(&pinned.wanted(), |_| {
                     Outcome::Refused("blocklist downloads are unavailable".to_owned())
                 }));
                 false
@@ -289,11 +414,7 @@ impl Loader {
         pinned: &Pinned,
         copies: Option<Weak<Session>>,
     ) -> bool {
-        let Pinned {
-            lists: wanted,
-            allowed,
-            block_doh,
-        } = pinned;
+        let wanted = &pinned.wanted();
         let mut lists = Vec::new();
         let mut outcomes = Vec::new();
         let mut held = 0usize;
@@ -336,14 +457,7 @@ impl Loader {
             };
             outcomes.push((reference.url.clone(), outcome));
         }
-        let builder = lists
-            .into_iter()
-            .fold(Filter::builder(), acequia_dns::FilterBuilder::blocklist);
-        let filter = builder
-            .allow_domains(allowed.iter().map(String::as_str))
-            .block_doh_endpoints(*block_doh)
-            .build();
-        self.resolver.set_filter(filter);
+        self.resolver.set_filter(pinned.filter(lists));
         let failed = outcomes
             .iter()
             .any(|(_, outcome)| matches!(outcome, Outcome::Failed(_)));
@@ -372,7 +486,7 @@ impl Loader {
         reference: &BlocklistRef,
         copies: Option<&Weak<Session>>,
         error: acequia_dns::FetchError,
-    ) -> Result<acequia_dns::Blocklist, acequia_dns::FetchError> {
+    ) -> Result<Blocklist, acequia_dns::FetchError> {
         let Some(session) = copies.and_then(Weak::upgrade) else {
             return Err(error);
         };

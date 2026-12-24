@@ -751,6 +751,113 @@
         ]
       }
     },
+    "/api/v1/dns/explain": {
+      "get": {
+        "tags": [
+          "dns"
+        ],
+        "summary": "Why a domain is blocked for a person or a device, or is not. Needs\n`rules:read`.",
+        "operationId": "explain",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "description": "The domain name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "query",
+            "description": "A person's id; this or `device`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "description": "A device's id; this or `user`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What happens to the domain and which rules say so",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DnsExplanation"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/dns/lists": {
+      "get": {
+        "tags": [
+          "dns"
+        ],
+        "summary": "Block lists. Needs `rules:read`.",
+        "operationId": "lists",
+        "responses": {
+          "200": {
+            "description": "Every block list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_DnsList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/dns/rules": {
+      "get": {
+        "tags": [
+          "dns"
+        ],
+        "summary": "DNS rules and whether each applies now. Needs `rules:read`; `POST\n/changes` edits them.",
+        "operationId": "rules",
+        "responses": {
+          "200": {
+            "description": "Every DNS rule, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_DnsRule"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/groups": {
       "get": {
         "tags": [
@@ -2093,6 +2200,96 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Adds a DNS rule.",
+            "required": [
+              "rule",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_rule_create"
+                ]
+              },
+              "rule": {
+                "$ref": "#/components/schemas/DnsRuleBody",
+                "description": "The rule."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replaces what a DNS rule says.",
+            "required": [
+              "id",
+              "rule",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The DNS rule."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_rule_update"
+                ]
+              },
+              "rule": {
+                "$ref": "#/components/schemas/DnsRuleBody",
+                "description": "The whole rule."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Turns a DNS rule on or off.",
+            "required": [
+              "id",
+              "enabled",
+              "kind"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "On or off."
+              },
+              "id": {
+                "type": "string",
+                "description": "The DNS rule."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_rule_enable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Deletes a DNS rule.",
+            "required": [
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The DNS rule."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "dns_rule_delete"
+                ]
+              }
+            }
           }
         ],
         "description": "The changes the API submits (`rules:write` for rules, `dns:write` for\nDNS filtering)."
@@ -2363,6 +2560,268 @@
             "description": "Revocation."
           }
         }
+      },
+      "DnsEffect": {
+        "type": "string",
+        "description": "`block` or `allow`.",
+        "enum": [
+          "block",
+          "allow"
+        ]
+      },
+      "DnsExplainedRule": {
+        "type": "object",
+        "description": "One rule that names the domain asked about.",
+        "required": [
+          "rule",
+          "role"
+        ],
+        "properties": {
+          "list": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The list that holds the domain; `null` when the rule itself does."
+          },
+          "role": {
+            "type": "string",
+            "description": "`wins`, `beaten`, `closed` (outside its hours) or `not_for_them`."
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule's id."
+          }
+        }
+      },
+      "DnsExplanation": {
+        "type": "object",
+        "description": "Why a domain is blocked, or is not.",
+        "required": [
+          "domain",
+          "outcome",
+          "rules",
+          "unread_lists"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "The domain, as it was understood."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`blocked`, `allowed` (a rule lets it through) or `open` (no rule\nconcerns it)."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsExplainedRule"
+            },
+            "description": "The rules that name it, the one that decides first."
+          },
+          "unread_lists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Lists without content on the coordinator yet, not looked at."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When that changes by itself."
+          }
+        }
+      },
+      "DnsList": {
+        "type": "object",
+        "description": "A block list rules can name.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "names": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Names it blocks; `null` before its first download.",
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where it is downloaded from; `null` for an imported file."
+          }
+        }
+      },
+      "DnsRule": {
+        "type": "object",
+        "description": "A DNS rule.",
+        "required": [
+          "id",
+          "rule",
+          "expired",
+          "active",
+          "people",
+          "devices",
+          "broken"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "It applies now: on, not over, and inside its hours."
+          },
+          "broken": {
+            "type": "boolean",
+            "description": "It names somebody or something that no longer exists."
+          },
+          "changes_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When `active` changes by itself."
+          },
+          "devices": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices it is for.",
+            "minimum": 0
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "It ended and was turned off."
+          },
+          "id": {
+            "type": "string",
+            "description": "Id."
+          },
+          "people": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People it is for.",
+            "minimum": 0
+          },
+          "rule": {
+            "$ref": "#/components/schemas/DnsRuleBody",
+            "description": "What it says."
+          }
+        }
+      },
+      "DnsRuleBody": {
+        "type": "object",
+        "description": "What a DNS rule says. It names a list, a domain or public encrypted DNS.",
+        "required": [
+          "name",
+          "effect",
+          "who"
+        ],
+        "properties": {
+          "block_encrypted_dns": {
+            "type": "boolean",
+            "description": "Also block public DNS-over-HTTPS servers; blocks only."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Domains with their subdomains, at most 200."
+          },
+          "effect": {
+            "$ref": "#/components/schemas/DnsEffect",
+            "description": "Block or allow."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "On or off."
+          },
+          "except": {
+            "$ref": "#/components/schemas/DnsWho",
+            "description": "Whom it leaves out."
+          },
+          "hours": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Days, hours and time zone it applies in, as\n`mon-fri 09:00-18:00 Europe/Madrid`; `null` for always."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "List ids, at most 32."
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 60 characters; people see it when one of its `domains` is what\nblocks."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it ends (RFC 3339); it is then turned off."
+          },
+          "who": {
+            "$ref": "#/components/schemas/DnsWho",
+            "description": "Whom it is for. A rule for a person or a device beats one for a\ngroup, which beats one for everyone."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DnsWho": {
+        "type": "object",
+        "description": "Whom a DNS rule names.",
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Device ids.",
+            "default": []
+          },
+          "everyone": {
+            "type": "boolean",
+            "description": "The whole organization.",
+            "default": false
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Group ids.",
+            "default": []
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "User ids: every device of theirs.",
+            "default": []
+          }
+        },
+        "additionalProperties": false
       },
       "EmptyObject": {
         "type": "object",
@@ -3056,6 +3515,134 @@
                     "null"
                   ],
                   "description": "Revocation."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_DnsList": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A block list rules can name.",
+              "required": [
+                "id",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name."
+                },
+                "names": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Names it blocks; `null` before its first download.",
+                  "minimum": 0
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where it is downloaded from; `null` for an imported file."
+                }
+              }
+            },
+            "description": "The items."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` (or `before`) for the next page; `null` on the\nlast one."
+          }
+        }
+      },
+      "Page_DnsRule": {
+        "type": "object",
+        "description": "A page of a listing.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A DNS rule.",
+              "required": [
+                "id",
+                "rule",
+                "expired",
+                "active",
+                "people",
+                "devices",
+                "broken"
+              ],
+              "properties": {
+                "active": {
+                  "type": "boolean",
+                  "description": "It applies now: on, not over, and inside its hours."
+                },
+                "broken": {
+                  "type": "boolean",
+                  "description": "It names somebody or something that no longer exists."
+                },
+                "changes_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When `active` changes by itself."
+                },
+                "devices": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Devices it is for.",
+                  "minimum": 0
+                },
+                "expired": {
+                  "type": "boolean",
+                  "description": "It ended and was turned off."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Id."
+                },
+                "people": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "People it is for.",
+                  "minimum": 0
+                },
+                "rule": {
+                  "$ref": "#/components/schemas/DnsRuleBody",
+                  "description": "What it says."
                 }
               }
             },
@@ -4254,6 +4841,10 @@
     {
       "name": "rules",
       "description": "Rules, history, requests and changes (`rules:*`, `dns:write`)"
+    },
+    {
+      "name": "dns",
+      "description": "Block lists, DNS rules and why a domain is blocked (`rules:read`); `POST /changes` edits the rules (`dns:write`)"
     },
     {
       "name": "audit",

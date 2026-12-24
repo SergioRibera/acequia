@@ -43,7 +43,7 @@ pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId
 pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
 pub use device_keys::{NextDeviceKey, NextDeviceKeyAnswer, RotateDeviceKey};
-pub use dns_lists::{DnsListNote, DnsLists};
+pub use dns_lists::{DnsLevel, DnsListNote, DnsLists, DnsRule, DnsRules};
 pub use login::{
     AppState, Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginCall, LoginCode, LoginLinked,
     LoginProof, LoginRedirect, LoginRejection, LoginReply, LoginRequest, LoginResponse, LoginStart,
@@ -259,6 +259,9 @@ pub enum ServerMessage {
     /// The lists the node's DNS filter applies, in words. Older nodes skip
     /// it and block without explaining.
     DnsLists(DnsLists),
+    /// The DNS rules for the node. Older nodes skip it and apply their
+    /// netmap's lists at all hours: they block more, never less.
+    DnsRules(DnsRules),
 }
 
 /// The transport key the coordinators move to

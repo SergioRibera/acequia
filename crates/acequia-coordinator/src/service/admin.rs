@@ -25,12 +25,12 @@ pub(super) mod scim;
 mod tokens;
 mod views;
 
-pub(super) use views::Names;
+pub(super) use views::{Names, covered};
 mod webhooks;
 
 pub(super) use previews::Previews;
 
-pub(super) use changes::{Effect, Prepared};
+pub(super) use changes::{Effect, Prepared, domain_ok};
 use std::collections::BTreeSet;
 
 use acequia_core::control::admin::{
@@ -325,6 +325,8 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::ExitNodes
         | AdminCall::DnsProfiles
         | AdminCall::DnsLists
+        | AdminCall::DnsRules
+        | AdminCall::DnsExplain { .. }
         | AdminCall::DnsGroupFilter { .. }
         | AdminCall::DnsListPart { .. }
         // The version that uses the file records it.
@@ -507,6 +509,8 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsProfiles => self.dns_profile_views().await,
             AdminCall::DnsProfileCreate { profile } => self.create_dns_profile(profile).await,
             AdminCall::DnsLists => self.dns_list_views().await,
+            AdminCall::DnsRules => self.dns_rule_views().await,
+            AdminCall::DnsExplain { who, name } => self.explain_dns(who, &name, None).await,
             AdminCall::DnsGroupFilter { group } => self.dns_group_filter_view(group).await,
             AdminCall::DnsListRefresh { id } => self.refresh_dns_list(id).await,
             AdminCall::DnsGroup { group } => self.dns_group_view(group).await,
@@ -1020,6 +1024,14 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsLists => {
                 caller.require(Permission::Read)?;
                 self.dns_list_views().await
+            }
+            AdminCall::DnsRules => {
+                caller.require(Permission::Read)?;
+                self.dns_rule_views().await
+            }
+            AdminCall::DnsExplain { who, name } => {
+                caller.require(Permission::Read)?;
+                self.explain_dns(who, &name, Some(caller.user)).await
             }
             AdminCall::DnsGroupFilter { group } => {
                 caller.require(Permission::Read)?;

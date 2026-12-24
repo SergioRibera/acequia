@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::{DeviceId, GroupId, OrgId, UserId};
+use acequia_core::{DeviceId, DnsRuleId, GroupId, OrgId, UserId};
 use sqlx::any::AnyRow;
 
 use super::{Changed, RowExt as _, StoreError, Tx, local_blob, org_blob};
@@ -42,7 +42,7 @@ impl Tx {
         Ok(())
     }
 
-    /// Deletes a group; its nesting, memberships and blocklists go with it,
+    /// Deletes a group; its nesting, memberships and own DNS rules go with it,
     /// so every child group, user and device is recorded as changed.
     pub(crate) async fn delete_group(&mut self, id: GroupId) -> Result<(), StoreError> {
         let org = id.org();
@@ -56,13 +56,21 @@ impl Tx {
                 .iter()
                 .map(|row| row.get_id(org, "child"))
                 .collect::<Result<_, _>>()?;
+        let own_rules: Vec<DnsRuleId> = self
+            .dns_rules(org)
+            .await?
+            .into_iter()
+            .filter(|row| row.group == Some(id))
+            .map(|row| row.id)
+            .collect();
         let (users, devices) = self.group_members(id).await?;
         for change in children
             .into_iter()
             .map(Changed::Group)
             .chain(users.into_iter().map(Changed::User))
             .chain(devices.into_iter().map(Changed::Device))
-            .chain([Changed::Group(id), Changed::Blocklist(id)])
+            .chain([Changed::Group(id)])
+            .chain(own_rules.into_iter().map(Changed::DnsRule))
         {
             self.record(change);
         }

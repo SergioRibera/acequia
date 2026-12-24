@@ -47,8 +47,11 @@ mod policy;
 mod posture;
 mod reference;
 pub mod rules;
-mod schedule;
 
+pub use acequia_core::schedule;
+pub use acequia_core::schedule::{
+    Schedule, ScheduleError, TimeOfDay, Timestamp, Weekday, WeekdaySet, Zone,
+};
 pub use compiler::{
     Action, Affected, Change, Compiler, DirectedView, Explanation, Finding, Impact, ImpactOptions,
     NetmapView, OutboundSize, PairChange, ScheduleState, TaggedRule, Verdict,
@@ -57,4 +60,3 @@ pub use directory::{Directory, DirectoryError, Entity};
 pub use policy::{CompileError, NodeView, Policy, PolicyError};
 pub use posture::{ClientVersion, Compliance, PostureCheck, PostureError, Requirements};
 pub use reference::Reference;
-pub use schedule::{Schedule, ScheduleError, TimeOfDay, Timestamp, Weekday, WeekdaySet, Zone};

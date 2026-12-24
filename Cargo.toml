@@ -187,6 +187,7 @@ gui = [
     "dep:env_logger",
     "dep:pollster",
     "dep:blake3",
+    "dep:jiff",
     "dep:flume",
     "dep:android_logger",
     "dep:tracing",
@@ -288,6 +289,8 @@ qrcode = { version = "0.14", default-features = false, optional = true }
 bytes = { workspace = true, optional = true }
 # Names the content of a block list imported from a file.
 blake3 = { workspace = true, optional = true }
+# When a rule starts and ends, on this device's wall clock.
+jiff = { workspace = true, optional = true }
 # The packet tunnel of phones (`VpnClient` in the app; on Android the
 # tunnel itself, in the `:tunnel` process). A dependency on every target
 # although only phones use it: istmo-build writes the Xcode fragment

@@ -50,6 +50,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::Diagnostics(_)
         | Request::DnsHistory(_)
         | Request::DnsLists
+        | Request::DnsRules
         | Request::AnalyticsPreview
         | Request::Updates
         | Request::CheckUpdates

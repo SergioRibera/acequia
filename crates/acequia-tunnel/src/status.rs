@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::admin::Notice;
-use acequia_core::control::{DnsLists, Reauthentication, Suspension};
+use acequia_core::control::{DnsLists, DnsRules, Reauthentication, Suspension};
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::updates::UpdateStatus;
@@ -309,6 +309,20 @@ impl Shared {
         self.block_notices.lists()
     }
 
+    /// Takes the DNS rules for this device, whose clock is `clock_ahead`
+    /// seconds behind the coordinator's.
+    pub fn set_dns_rules(&self, rules: &Arc<DnsRules>, clock_ahead: i64) {
+        self.block_notices.set_rules(rules, clock_ahead);
+    }
+
+    /// The DNS rules in force now.
+    #[must_use]
+    pub fn dns_rules(&self) -> Vec<acequia_ipc::dns_history::DnsRuleInfo> {
+        self.block_notices.rules(crate::block_notices::unix_seconds(
+            std::time::SystemTime::now(),
+        ))
+    }
+
     /// The names the DNS filter blocked on this device.
     #[must_use]
     pub const fn dns_history(&self) -> &crate::dns_history::DnsHistory {
@@ -464,6 +478,7 @@ impl Shared {
         self.set_reauthentication(Reauthentication::default());
         self.set_suspension(Suspension::default());
         self.block_notices.set(&DnsLists::default());
+        self.block_notices.set_rules(&Arc::default(), 0);
     }
 
     /// Changes the core state.

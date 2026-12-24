@@ -11,6 +11,7 @@ mod bulk;
 pub(crate) mod convert;
 mod devices;
 mod dns_lists;
+mod dns_rules;
 mod erase;
 mod export;
 mod groups;
@@ -482,7 +483,11 @@ impl<C: Clock> Coordinator<C> {
     ///
     /// [`Error::NamedByRules`], [`Error::InvalidPolicy`], [`Error::Store`].
     async fn check_unnamed(&self, tx: &mut Tx, target: Target) -> Result<(), Error> {
-        let rules = self.rules_naming(tx, target).await?;
+        let mut rules = self.rules_naming(tx, target).await?;
+        rules.extend(
+            self.dns_rules_naming(tx, convert::wire_target(target))
+                .await?,
+        );
         if rules.is_empty() {
             Ok(())
         } else {

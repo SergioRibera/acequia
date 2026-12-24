@@ -521,6 +521,30 @@ pub enum ChangeSpec {
         /// Domains never blocked for its members.
         domains: Vec<String>,
     },
+    /// Adds a DNS rule.
+    DnsRuleCreate {
+        /// The rule.
+        rule: super::dns::DnsRuleBody,
+    },
+    /// Replaces what a DNS rule says.
+    DnsRuleUpdate {
+        /// The DNS rule.
+        id: String,
+        /// The whole rule.
+        rule: super::dns::DnsRuleBody,
+    },
+    /// Turns a DNS rule on or off.
+    DnsRuleEnable {
+        /// The DNS rule.
+        id: String,
+        /// On or off.
+        enabled: bool,
+    },
+    /// Deletes a DNS rule.
+    DnsRuleDelete {
+        /// The DNS rule.
+        id: String,
+    },
 }
 
 /// What a change did.

@@ -14,6 +14,7 @@ use super::{
     ProvisionedPerson, TokenEntry, WebhookEntry, direction, id, ids, list_format, time,
 };
 use crate::analytics::query::hex;
+use crate::api::dns::DnsRuleBody;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
 use crate::service::Coordinator;
@@ -82,7 +83,29 @@ struct Rule {
 #[derive(Debug, Serialize)]
 struct Dns {
     profiles: Vec<Profile>,
+    /// What each group's own rules say, as the commands about groups edit
+    /// it.
     groups: Vec<GroupDns>,
+    lists: Vec<DnsList>,
+    rules: Vec<DnsRule>,
+}
+
+#[derive(Debug, Serialize)]
+struct DnsList {
+    id: String,
+    name: String,
+    reason: String,
+    /// `null` for an imported file.
+    url: Option<String>,
+    format: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct DnsRule {
+    id: String,
+    expired: bool,
+    #[serde(flatten)]
+    rule: DnsRuleBody,
 }
 
 #[derive(Debug, Serialize)]
@@ -390,8 +413,32 @@ impl<C: Clock> Coordinator<C> {
         for (group, domains) in tx.allowed_domains(self.org, None).await? {
             groups.entry(group).or_default().allowed_domains = domains.into_iter().collect();
         }
+        let lists = tx
+            .dns_lists(self.org)
+            .await?
+            .into_iter()
+            .map(|list| DnsList {
+                id: id(list.id),
+                name: list.name,
+                reason: list.reason,
+                url: list.file_name.is_none().then_some(list.url),
+                format: list_format(list.format),
+            })
+            .collect();
+        let rules = tx
+            .dns_rules(self.org)
+            .await?
+            .into_iter()
+            .map(|row| DnsRule {
+                id: id(row.id),
+                expired: row.expired,
+                rule: DnsRuleBody::of(row.rule),
+            })
+            .collect();
         Ok(Dns {
             profiles,
+            lists,
+            rules,
             groups: groups
                 .into_iter()
                 .map(|(group, dns)| GroupDns {

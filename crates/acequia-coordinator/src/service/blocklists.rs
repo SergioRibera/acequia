@@ -2,7 +2,6 @@
 //! source, pins the BLAKE3 of its content and re-pins only when the content
 //! changes; nodes apply the pinned lists of their groups.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use acequia_core::control::admin::DnsListProblem;
@@ -33,11 +32,11 @@ pub enum RefreshScope {
 pub enum RefreshOutcome {
     /// The content did not change.
     Unchanged,
-    /// New content was pinned on this many group assignments.
+    /// New content was pinned, for this many rules.
     Pinned {
         /// BLAKE3 of the new content.
         blake3: [u8; 32],
-        /// Assignments updated.
+        /// Rules that name the list.
         assignments: u64,
     },
     /// The content has no blocking rule in its format (an error page, the
@@ -103,9 +102,11 @@ impl<C: Clock> Coordinator<C> {
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
         self.ensure_list(&mut tx, url, format).await?;
-        tx.upsert_group_blocklist(group, url, format).await?;
+        tx.add_group_blocklist(group, url, self.fresh_rule()?)
+            .await?;
         if let Some(hash) = &blake3 {
-            tx.pin_group_blocklist(group, url, hash, self.now()).await?;
+            tx.approve_list_content(self.org, url, hash, self.now())
+                .await?;
         }
         let assignment = tx
             .group_blocklists(self.org)
@@ -127,7 +128,9 @@ impl<C: Clock> Coordinator<C> {
     pub async fn unassign_blocklist(&self, group: GroupId, url: &str) -> Result<bool, Error> {
         let mut tx = self.directory_write().await?;
         self.load_group(&mut tx, group).await?;
-        let removed = tx.delete_group_blocklist(group, url.trim()).await?;
+        let removed = tx
+            .delete_group_blocklist(group, url.trim(), self.fresh_rule()?)
+            .await?;
         tx.commit().await?;
         Ok(removed)
     }
@@ -145,7 +148,7 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// Downloads the sources in `scope` (each URL and format once, however
-    /// many groups use it) and pins new content where it changed, which
+    /// many rules use it) and pins new content where it changed, which
     /// gives the affected nodes a DNS delta. Failed or empty downloads keep
     /// the previous pin. The serve loop calls this with
     /// `RefreshScope::Due(BLOCKLIST_REFRESH_INTERVAL)`.
@@ -168,24 +171,11 @@ impl<C: Clock> Coordinator<C> {
         };
         let mut tx = self.store.read().await?;
         let lists = tx.dns_lists(self.org).await?;
-        let assigned = tx.group_blocklists(self.org).await?;
         tx.commit().await?;
-        let mut sources: BTreeMap<(String, BlocklistFormat), Option<Timestamp>> = BTreeMap::new();
-        for assignment in assigned {
-            sources.insert((assignment.url, assignment.format), assignment.checked_at);
-        }
-        for list in &lists {
-            sources.insert((list.url.clone(), list.format), list.checked_at);
-        }
-        let files: BTreeSet<&str> = lists
-            .iter()
-            .filter(|list| list.file_name.is_some())
-            .map(|list| list.url.as_str())
-            .collect();
-        let sources = sources
+        let sources = lists
             .into_iter()
-            .filter(|((url, _), checked_at)| !files.contains(url.as_str()) && due(url, *checked_at))
-            .map(|(source, _)| source);
+            .filter(|list| list.file_name.is_none() && due(&list.url, list.checked_at))
+            .map(|list| (list.url, list.format));
 
         let mut report = RefreshReport::default();
         for (url, format) in sources {
@@ -251,8 +241,6 @@ impl<C: Clock> Coordinator<C> {
         let now = self.now();
         let mut tx = self.store.write().await?;
         if rules == 0 {
-            tx.mark_blocklist_checked(self.org, url, format, now)
-                .await?;
             tx.fail_dns_list(self.org, (url, format), DnsListProblem::Empty, now)
                 .await?;
             tx.commit().await?;
@@ -262,9 +250,11 @@ impl<C: Clock> Coordinator<C> {
         let changed = tx
             .pin_dns_list(self.org, (url, format), &hash, rules, now)
             .await?;
-        let assignments = tx
-            .pin_blocklist_source(self.org, url, format, &hash, now)
-            .await?;
+        let assignments = if changed {
+            tx.touch_list_rules(self.org, url).await?
+        } else {
+            0
+        };
         // Only a new pin changes netmaps, so only then is the revision
         // bumped; the bump still precedes the commit, keeping revision order
         // equal to commit order.

@@ -65,6 +65,7 @@ pub(crate) struct Driver {
     analytics: watch::Sender<Option<AnalyticsPolicy>>,
     rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
     dns_lists: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsLists>>>,
+    dns_rules: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsRules>>>,
     /// The analytics report waiting for its acknowledgement: its last
     /// hour and who waits.
     analytics_waiting: Option<(HourStamp, crate::AnalyticsWaiter)>,
@@ -79,6 +80,7 @@ pub(crate) struct Outlets {
     pub(crate) analytics: watch::Sender<Option<AnalyticsPolicy>>,
     pub(crate) rule_tags: watch::Sender<Option<std::sync::Arc<RuleTags>>>,
     pub(crate) dns_lists: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsLists>>>,
+    pub(crate) dns_rules: watch::Sender<Option<std::sync::Arc<acequia_core::control::DnsRules>>>,
 }
 
 /// A caller waiting for an answer.
@@ -141,6 +143,7 @@ impl Driver {
             analytics: outlets.analytics,
             rule_tags: outlets.rule_tags,
             dns_lists: outlets.dns_lists,
+            dns_rules: outlets.dns_rules,
             analytics_waiting: None,
             config,
             state,
@@ -649,6 +652,11 @@ impl Driver {
                         *held = Some(policy);
                         changed
                     });
+                }
+                // Sent again only when something changed: its time is news.
+                Action::DnsRules(rules) => {
+                    self.dns_rules
+                        .send_replace(Some(std::sync::Arc::new(rules)));
                 }
                 Action::DnsLists(lists) => {
                     self.dns_lists.send_if_modified(|held| {

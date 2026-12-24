@@ -117,6 +117,8 @@ id_kinds! {
     Ask => AskId;
     /// A DNS block list of the organization.
     DnsList => DnsListId;
+    /// A DNS rule of the organization.
+    DnsRule => DnsRuleId;
 }
 
 /// Organization-scoped identifier of an entity of kind `K`.

@@ -54,18 +54,6 @@ impl DomainSet {
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
-
-    /// Union of several sets.
-    pub(crate) fn merge<'a>(sets: impl IntoIterator<Item = &'a Self>) -> Self {
-        let mut hashes: Vec<u64> = sets
-            .into_iter()
-            .flat_map(|set| set.0.iter().copied())
-            .collect();
-        hashes.sort_unstable();
-        hashes.dedup();
-        hashes.shrink_to_fit();
-        Self(hashes)
-    }
 }
 
 impl FromIterator<u64> for DomainSet {
@@ -97,20 +85,8 @@ impl RuleSet {
         self.exact.len() + self.subtree.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub(crate) fn merge<'a>(sets: impl IntoIterator<Item = &'a Self> + Clone) -> Self {
-        Self {
-            exact: DomainSet::merge(sets.clone().into_iter().map(|set| &set.exact)),
-            subtree: DomainSet::merge(sets.into_iter().map(|set| &set.subtree)),
-        }
-    }
-
     /// The sets split so no rule repeats: each rule stays only in the
-    /// first set holding it. Together they match exactly what
-    /// [`RuleSet::merge`] of them matches, with the same number of rules.
+    /// first set holding it. Together they match what they matched.
     pub(crate) fn disjoint(sets: &[&Self]) -> Vec<Self> {
         let exact = DomainSet::disjoint(sets.iter().map(|set| &set.exact));
         let subtree = DomainSet::disjoint(sets.iter().map(|set| &set.subtree));
@@ -194,14 +170,6 @@ mod tests {
         assert!(rules.matches(&NameHashes::new("a.b.tracker.example")));
         assert!(!rules.matches(&NameHashes::new("nottracker.example")));
         assert_eq!(rules.len(), 2);
-    }
-
-    #[test]
-    fn merge_deduplicates() {
-        let a: DomainSet = [1, 2, 3].into_iter().collect();
-        let b: DomainSet = [3, 4].into_iter().collect();
-        let merged = DomainSet::merge([&a, &b]);
-        assert_eq!(merged.0, vec![1, 2, 3, 4]);
     }
 
     #[test]

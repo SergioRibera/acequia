@@ -247,10 +247,98 @@ async fn every_stop(db: Db) {
     }
 }
 
+/// Groups that filtered DNS before there were rules: each filter is a rule
+/// now, and their devices apply the same as before.
+async fn filters_become_rules(db: Db) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(url) = database(db, dir.path()).await else {
+        return;
+    };
+    sqlx::any::install_default_drivers();
+    let backend = Backend::from_url(&url).unwrap();
+    let pool = AnyPool::connect(&url).await.unwrap();
+    migrate_to(&pool, backend, 1).await;
+    fill_first_schema(&pool).await;
+    // The last schema where groups held their lists themselves.
+    migrate_to(&pool, backend, 22).await;
+    let (org_blob, group) = (org().as_bytes().to_vec(), local(DEVS).as_bytes().to_vec());
+    for (id, name) in [
+        (1_u8, "https://lists.example/a"),
+        (2, "https://lists.example/b"),
+    ] {
+        sqlx::query(
+            "INSERT INTO dns_lists (org, id, name, reason, url, format, notify, requests, \
+             created_at) VALUES ($1, $2, $3, '', $3, 'domains', 0, 1, $4)",
+        )
+        .bind(org_blob.clone())
+        .bind(vec![id; 16])
+        .bind(name)
+        .bind(CREATED)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO group_blocklists (org, group_id, url, format, blake3, pinned_at) \
+         VALUES ($1, $2, 'https://lists.example/a', 'domains', $3, $4)",
+    )
+    .bind(org_blob.clone())
+    .bind(group.clone())
+    .bind(vec![7_u8; 32])
+    .bind(CREATED)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (table, column, value) in [
+        ("group_block_doh", "", ""),
+        ("group_allowed_domains", ", domain", ", 'school.example'"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (org, group_id{column}) VALUES ($1, $2{value})"
+        )))
+        .bind(org_blob.clone())
+        .bind(group.clone())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    let store = Store::connect(&url, 2).await.unwrap();
+    store.migrate().await.unwrap();
+    let key_file = OrgKeyFile::from(dir.path().join("state").join("org.key"));
+    key_file.create(&org_key()).unwrap();
+    let coordinator = Coordinator::open(store.clone(), &key_file, ManualClock::default())
+        .await
+        .unwrap();
+    let laptop = DeviceId::new(org(), local(LAPTOP));
+    let dns = coordinator.netmap(laptop).await.unwrap().dns;
+    let pins: Vec<_> = dns
+        .blocklists
+        .iter()
+        .map(|list| (list.url.as_str(), list.blake3))
+        .collect();
+    assert_eq!(pins, [("https://lists.example/a", [7; 32])]);
+    assert!(dns.allowed.contains("school.example"));
+    let told = coordinator.dns_rules_of(laptop).await.unwrap();
+    assert_eq!((told.lists.len(), told.rules.len()), (1, 2));
+    assert!(told.rules.iter().any(|rule| rule.block_doh));
+    // The commands about groups find them.
+    let assigned = coordinator.blocklists().await.unwrap();
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].group, GroupId::new(org(), local(DEVS)));
+    store.close().await;
+}
+
 mod sqlite {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn upgrades_from_every_migration() {
         super::every_stop(super::Db::Sqlite).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn filters_become_rules() {
+        super::filters_become_rules(super::Db::Sqlite).await;
     }
 }
 
@@ -258,6 +346,11 @@ mod postgres {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn upgrades_from_every_migration() {
         super::every_stop(super::Db::Postgres).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn filters_become_rules() {
+        super::filters_become_rules(super::Db::Postgres).await;
     }
 }
 

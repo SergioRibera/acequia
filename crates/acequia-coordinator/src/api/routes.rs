@@ -55,6 +55,9 @@ pub(crate) enum Route {
     Webhooks,
     Webhook(LocalOf),
     WebhookDeliveries(LocalOf),
+    DnsLists,
+    DnsRules,
+    DnsExplain,
     AnalyticsDatasets,
     AnalyticsQuery,
     AnalyticsSettings,
@@ -109,6 +112,9 @@ impl Route {
             ["webhooks"] => pick(Self::Webhooks, get),
             ["webhooks", id] => pick(Self::Webhook(local(id)?), get),
             ["webhooks", id, "deliveries"] => pick(Self::WebhookDeliveries(local(id)?), get),
+            ["dns", "lists"] => pick(Self::DnsLists, get),
+            ["dns", "rules"] => pick(Self::DnsRules, get),
+            ["dns", "explain"] => pick(Self::DnsExplain, get),
             ["analytics", "datasets"] => pick(Self::AnalyticsDatasets, get),
             ["analytics", "query"] => pick(Self::AnalyticsQuery, get),
             ["analytics", "settings"] => pick(Self::AnalyticsSettings, get),
@@ -161,6 +167,9 @@ impl Route {
             Self::Webhooks => "/api/v1/webhooks",
             Self::Webhook(_) => "/api/v1/webhooks/{id}",
             Self::WebhookDeliveries(_) => "/api/v1/webhooks/{id}/deliveries",
+            Self::DnsLists => "/api/v1/dns/lists",
+            Self::DnsRules => "/api/v1/dns/rules",
+            Self::DnsExplain => "/api/v1/dns/explain",
             Self::AnalyticsDatasets => "/api/v1/analytics/datasets",
             Self::AnalyticsQuery => "/api/v1/analytics/query",
             Self::AnalyticsSettings => "/api/v1/analytics/settings",
@@ -189,7 +198,12 @@ impl Route {
             Self::Devices | Self::DevicesPending | Self::Device(_) => Scope::DevicesRead,
             Self::DeviceApprove(_) | Self::DeviceReject(_) => Scope::DevicesApprove,
             Self::DeviceRevoke(_) => Scope::DevicesRevoke,
-            Self::Rules | Self::History | Self::Requests => Scope::RulesRead,
+            Self::Rules
+            | Self::History
+            | Self::Requests
+            | Self::DnsLists
+            | Self::DnsRules
+            | Self::DnsExplain => Scope::RulesRead,
             Self::Activity
             | Self::Audit
             | Self::Webhooks
@@ -241,6 +255,9 @@ pub(super) async fn dispatch<C: Clock>(
         Route::Webhooks => list_webhooks(ctx).await,
         Route::Webhook(local) => get_webhook(ctx, Id::new(org, local)).await,
         Route::WebhookDeliveries(local) => webhook_deliveries(ctx, Id::new(org, local)).await,
+        Route::DnsLists => super::dns::lists(ctx).await,
+        Route::DnsRules => super::dns::rules(ctx).await,
+        Route::DnsExplain => super::dns::explain(ctx).await,
         Route::AnalyticsDatasets => super::analytics::datasets(ctx).await,
         Route::AnalyticsQuery => super::analytics::query(ctx).await,
         Route::AnalyticsSettings => super::analytics::settings(ctx).await,
@@ -277,7 +294,7 @@ pub(super) fn unexpected(reply: &AdminReply) -> Fail {
 }
 
 /// An id from a query parameter or body field.
-fn field_id<K: IdKind>(org: OrgId, field: &str, text: &str) -> Result<Id<K>, Fail> {
+pub(super) fn field_id<K: IdKind>(org: OrgId, field: &str, text: &str) -> Result<Id<K>, Fail> {
     text.parse::<LocalId>()
         .map(|local| Id::new(org, local))
         .map_err(|_| Fail::invalid(field, "invalid", "32 hexadecimal digits"))
@@ -1026,6 +1043,29 @@ async fn submit_change<C: Clock>(ctx: &mut Context<'_, C>) -> Result<Reply, Fail
                 domains,
             },
         ),
+        ChangeSpec::DnsRuleCreate { rule } => {
+            (Scope::DnsWrite, Change::DnsRuleCreate(rule.spec(org)?))
+        }
+        ChangeSpec::DnsRuleUpdate { id, rule } => (
+            Scope::DnsWrite,
+            Change::DnsRuleUpdate {
+                id: field_id(org, "change.id", &id)?,
+                rule: rule.spec(org)?,
+            },
+        ),
+        ChangeSpec::DnsRuleEnable { id, enabled } => (
+            Scope::DnsWrite,
+            Change::DnsRuleEnable {
+                id: field_id(org, "change.id", &id)?,
+                enabled,
+            },
+        ),
+        ChangeSpec::DnsRuleDelete { id } => (
+            Scope::DnsWrite,
+            Change::DnsRuleDelete {
+                id: field_id(org, "change.id", &id)?,
+            },
+        ),
     };
     if !ctx.token.may(scope) {
         let mut fail = Fail::new(StatusCode::FORBIDDEN, "scope_missing")
@@ -1271,6 +1311,9 @@ impl Modify for BearerToken {
         list_webhooks,
         get_webhook,
         webhook_deliveries,
+        super::dns::lists,
+        super::dns::rules,
+        super::dns::explain,
         super::analytics::datasets,
         super::analytics::query,
         super::analytics::settings,
@@ -1288,6 +1331,7 @@ impl Modify for BearerToken {
         (name = "groups", description = "Groups and memberships (`groups:*`)"),
         (name = "devices", description = "Devices and approvals (`devices:*`)"),
         (name = "rules", description = "Rules, history, requests and changes (`rules:*`, `dns:write`)"),
+        (name = "dns", description = "Block lists, DNS rules and why a domain is blocked (`rules:read`); `POST /changes` edits the rules (`dns:write`)"),
         (name = "audit", description = "Integration activity and the audit log (`audit:read`)"),
         (name = "webhooks", description = "Webhooks and their deliveries, read only (`audit:read`); owners manage them in the app"),
         (name = "analytics", description = "Organization analytics: hourly and daily aggregates under the `k` threshold, every read audited (`analytics:read`, `analytics:content`, `analytics:export`)"),

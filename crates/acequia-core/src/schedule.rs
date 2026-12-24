@@ -1,5 +1,5 @@
-//! Time windows of rules (`@schedule`) and the instants policy is evaluated
-//! at.
+//! Time windows of rules (`@schedule`) and the instants they are evaluated
+//! at: access rules by the coordinator, DNS rules by each device.
 //!
 //! A schedule is a weekly window in a time zone: `mon-fri 08:00-20:00
 //! America/Argentina/Buenos_Aires`. Windows follow the wall clock of their
@@ -12,6 +12,8 @@ use std::str::FromStr;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+
+use crate::control::admin::ScheduleSpec;
 
 /// An instant, in whole seconds since the Unix epoch. Netmaps are a
 /// function of the revision and its instant (`orgs.schedule_epoch`).
@@ -418,6 +420,17 @@ impl Schedule {
         &self.zone
     }
 
+    /// The window in the form it travels in.
+    #[must_use]
+    pub fn to_spec(&self) -> ScheduleSpec {
+        ScheduleSpec {
+            days: self.days.0,
+            from: self.from.0,
+            to: self.to.0,
+            zone: self.zone.name.clone(),
+        }
+    }
+
     const fn overnight(&self) -> bool {
         self.to.0 < self.from.0
     }
@@ -508,6 +521,27 @@ impl Schedule {
             }
         }
         Timestamp(high)
+    }
+}
+
+impl TryFrom<&ScheduleSpec> for Schedule {
+    type Error = ScheduleError;
+
+    /// Days beyond Sunday are ignored.
+    fn try_from(spec: &ScheduleSpec) -> Result<Self, Self::Error> {
+        let time = |minutes: u16| {
+            if minutes < 24 * 60 {
+                Ok(TimeOfDay(minutes))
+            } else {
+                Err(ScheduleError::Malformed)
+            }
+        };
+        Self::new(
+            WeekdaySet(spec.days & WeekdaySet::ALL.0),
+            time(spec.from)?,
+            time(spec.to)?,
+            spec.zone.parse()?,
+        )
     }
 }
 

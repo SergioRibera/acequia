@@ -33,18 +33,17 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use acequia_core::control::admin::ExitState;
 use acequia_core::control::{HeldPair, LookupKey, NetmapPayload, OnDemandPeer};
 use acequia_core::{
-    BlocklistRef, DeviceId, DeviceName, DeviceRecord, DirectoryNames, GroupId, InboundRule, Netmap,
-    NetmapDelta, NetmapVersion, NodeAccess, NodeDns, OrgId, OrgPrefix, OutboundMode, Peer,
-    PostureCheck, SignedDeviceRecord, UserId,
+    DeviceId, DeviceName, DeviceRecord, DirectoryNames, GroupId, InboundRule, Netmap, NetmapDelta,
+    NetmapVersion, NodeAccess, OrgId, OrgPrefix, OutboundMode, Peer, PostureCheck,
+    SignedDeviceRecord, UserId,
 };
 use acequia_policy::{Change, Compiler, Directory, NodeView, Policy};
 
 use super::Coordinator;
-use super::dns_lists::ListWords;
+use super::dns_rules::DnsState;
 use crate::error::Error;
-use crate::model::{Clock, Device, GroupBlocklist, PolicyRevision};
+use crate::model::{Clock, Device, PolicyRevision};
 use crate::store::{Changed, LockPolicy, Slot, Span, Tx};
-use acequia_core::control::DnsLists;
 
 /// Changed entities above which a replica reloads the whole directory
 /// instead of applying the change log: past this, re-reading every row costs
@@ -302,42 +301,16 @@ struct Delta {
     users: BTreeMap<UserId, (BTreeSet<GroupId>, String)>,
     /// Parents and names of the changed groups that still exist.
     groups: BTreeMap<GroupId, (BTreeSet<GroupId>, String)>,
-    /// Current assignments of the groups whose blocklists changed.
-    blocklists: Vec<GroupBlocklist>,
     /// The policy now, when a version was saved in the span.
     policy: Option<Policy>,
     /// Signed records of the changed live devices.
     records: BTreeMap<DeviceId, SignedDeviceRecord>,
     /// Posture class and exit approval of the changed devices.
     attributes: BTreeMap<DeviceId, DeviceAttributes>,
-    /// Allowed domains of the groups whose DNS settings changed.
-    allowed: BTreeMap<GroupId, BTreeSet<String>>,
-    /// The block lists in words, when a group's DNS settings changed.
-    list_words: Option<ListsInWords>,
+    /// The DNS rules and lists, when one changed.
+    dns: Option<DnsState>,
     /// The schedule epoch at the span's end.
     epoch: i64,
-}
-
-/// What the block lists tell the people they block, by URL, and the groups
-/// that also block public DNS-over-HTTPS.
-#[derive(Debug, Default)]
-struct ListsInWords {
-    lists: BTreeMap<String, ListWords>,
-    block_doh: BTreeSet<GroupId>,
-}
-
-impl ListsInWords {
-    async fn read(tx: &mut Tx, org: OrgId) -> Result<Self, Error> {
-        Ok(Self {
-            lists: tx
-                .dns_lists(org)
-                .await?
-                .into_iter()
-                .map(|list| (list.url.clone(), ListWords::of(&list)))
-                .collect(),
-            block_doh: tx.doh_blocked(org).await?,
-        })
-    }
 }
 
 /// What a device carries for the compiler besides its memberships.
@@ -411,11 +384,6 @@ impl Delta {
         } else {
             BTreeMap::new()
         };
-        let blocklists = if has(|change| matches!(change, Changed::Blocklist(_))) {
-            tx.changed_blocklists(span).await?
-        } else {
-            Vec::new()
-        };
         let policy = if changes.contains(&Changed::Policy) {
             Some(parse_policy(tx.policy(span.org).await?.as_ref())?)
         } else {
@@ -432,15 +400,8 @@ impl Delta {
         } else {
             read_attributes(tx, span.org, Some(&changed_devices)).await?
         };
-        let mut allowed = BTreeMap::new();
-        for change in &changes {
-            if let Changed::Blocklist(group) = change {
-                let domains = tx.allowed_domains(span.org, Some(*group)).await?;
-                allowed.insert(*group, domains.get(group).cloned().unwrap_or_default());
-            }
-        }
-        let list_words = if has(|change| matches!(change, Changed::Blocklist(_))) {
-            Some(ListsInWords::read(tx, span.org).await?)
+        let dns = if has(|change| matches!(change, Changed::DnsRule(_))) {
+            Some(DnsState::read(tx, span.org).await?)
         } else {
             None
         };
@@ -451,12 +412,10 @@ impl Delta {
             devices,
             users,
             groups,
-            blocklists,
             policy,
             records,
             attributes,
-            allowed,
-            list_words,
+            dns,
             epoch,
         })
     }
@@ -483,10 +442,7 @@ pub(super) struct Snapshot {
     /// Live devices by name and by overlay address, for lookups.
     names: HashMap<DeviceName, DeviceId>,
     addresses: HashMap<Ipv6Addr, DeviceId>,
-    blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>>,
-    /// Allowed domains per group.
-    allowed: BTreeMap<GroupId, BTreeSet<String>>,
-    list_words: ListsInWords,
+    pub(super) dns: DnsState,
     /// Posture each device is held to satisfy, for its own netmap.
     posture: HashMap<DeviceId, Vec<PostureCheck>>,
     /// Names of users and groups, for the netmaps naming them.
@@ -546,15 +502,6 @@ impl Snapshot {
             directory.add_device(device.id, Some(device.owner), device.groups.iter().copied());
             snapshot_records.insert(device.id, sign(device.record()));
         }
-        let mut blocklists: BTreeMap<GroupId, BTreeSet<BlocklistRef>> = BTreeMap::new();
-        for assignment in tx.group_blocklists(org).await? {
-            if let Some(pinned) = assignment.pinned() {
-                blocklists
-                    .entry(assignment.group)
-                    .or_default()
-                    .insert(pinned);
-            }
-        }
         let mut posture = HashMap::new();
         for (device, attributes) in read_attributes(tx, org, None).await? {
             if directory.contains_device(device) {
@@ -562,8 +509,7 @@ impl Snapshot {
                 posture.insert(device, attributes.posture);
             }
         }
-        let allowed = tx.allowed_domains(org, None).await?;
-        let list_words = ListsInWords::read(tx, org).await?;
+        let dns = DnsState::read(tx, org).await?;
         let epoch = tx.schedule_epoch(org).await?;
         let lock = tx.lock_policy(org).await?;
         let policy = parse_policy(tx.policy(org).await?.as_ref())?;
@@ -582,9 +528,7 @@ impl Snapshot {
             records,
             names,
             addresses,
-            blocklists,
-            allowed,
-            list_words,
+            dns,
             posture,
             user_names,
             group_names,
@@ -594,48 +538,12 @@ impl Snapshot {
         })
     }
 
-    /// Whether a group of `device` applies the list pinned as `blake3`.
-    pub(super) fn applies_list(&self, device: DeviceId, blake3: &[u8; 32]) -> bool {
-        self.directory
-            .groups_of(device)
-            .iter()
-            .filter_map(|group| self.blocklists.get(group))
-            .flatten()
-            .any(|list| list.blake3 == *blake3)
-    }
-
-    /// The lists `device` applies, in words.
-    pub(super) fn list_notes(&self, device: DeviceId) -> DnsLists {
-        let groups = self.directory.groups_of(device);
-        let notes: BTreeSet<_> = groups
-            .iter()
-            .filter_map(|group| self.blocklists.get(group))
-            .flatten()
-            .filter_map(|list| Some(self.list_words.lists.get(&list.url)?.note(list.blake3)))
-            .collect();
-        DnsLists {
-            lists: notes.into_iter().take(DnsLists::MAX).collect(),
-            block_doh: groups
-                .iter()
-                .any(|group| self.list_words.block_doh.contains(group)),
-        }
-    }
-
-    /// The groups of `device` whose blocklists it filters DNS with.
-    pub(super) fn filtering_groups(&self, device: DeviceId) -> Vec<GroupId> {
-        self.directory
-            .groups_of(device)
-            .into_iter()
-            .filter(|group| self.blocklists.contains_key(group))
-            .collect()
-    }
-
     /// Moves the snapshot forward by `delta`, keeping the netmap parts of
     /// the nodes the changes cannot affect (only the group rules of nodes
     /// affected on the inbound side alone), and returns the nodes whose
     /// netmap or on-demand pairs may have changed: those the compiler
-    /// reports, the changed devices and the members of groups whose
-    /// blocklists changed. On error the snapshot is half updated and must
+    /// reports, the changed devices and those a changed DNS
+    /// rule is or was for. On error the snapshot is half updated and must
     /// be dropped.
     #[expect(
         clippy::too_many_lines,
@@ -648,24 +556,20 @@ impl Snapshot {
             devices,
             mut users,
             mut groups,
-            blocklists,
             policy,
             mut records,
             attributes,
-            allowed,
-            list_words,
+            dns,
             epoch,
         } = delta;
-        if let Some(words) = list_words {
-            self.list_words = words;
-        }
         let mut devices: HashMap<DeviceId, Device> = devices
             .into_iter()
             .map(|device| (device.id, device))
             .collect();
         let mut compiled = Vec::with_capacity(changes.len());
         let mut dropped = Vec::new();
-        let mut regrouped = Vec::new();
+        let mut changed_dns = Vec::new();
+        let old_dns = dns.map(|dns| std::mem::replace(&mut self.dns, dns));
         // Devices whose owner or a group of theirs was renamed: whoever
         // holds them gets the new name.
         let mut renamed = Vec::new();
@@ -718,27 +622,7 @@ impl Snapshot {
                     }
                     compiled.push(Change::Group(id));
                 }
-                Changed::Blocklist(group) => {
-                    let pinned: BTreeSet<BlocklistRef> = blocklists
-                        .iter()
-                        .filter(|assignment| assignment.group == group)
-                        .filter_map(GroupBlocklist::pinned)
-                        .collect();
-                    if pinned.is_empty() {
-                        self.blocklists.remove(&group);
-                    } else {
-                        self.blocklists.insert(group, pinned);
-                    }
-                    match allowed.get(&group) {
-                        Some(domains) if !domains.is_empty() => {
-                            self.allowed.insert(group, domains.clone());
-                        }
-                        Some(_) | None => {
-                            self.allowed.remove(&group);
-                        }
-                    }
-                    regrouped.push(group);
-                }
+                Changed::DnsRule(id) => changed_dns.push(id),
                 Changed::Policy => compiled.push(Change::Policy),
             }
         }
@@ -773,8 +657,12 @@ impl Snapshot {
         }
         let mut affected: BTreeSet<DeviceId> = by_direction.into_keys().collect();
         affected.extend(dropped);
-        for group in regrouped {
-            affected.extend(self.compiler.devices_in(group));
+        for id in changed_dns {
+            for state in old_dns.iter().chain([&self.dns]) {
+                if let Some(who) = state.who(id) {
+                    affected.extend(self.dns_devices(id.org(), who));
+                }
+            }
         }
         self.revision = span.through;
         tracing::debug!(
@@ -919,14 +807,6 @@ impl Snapshot {
             .iter()
             .filter_map(|&peer| Some((peer, self.entry(peer)?)))
             .collect();
-        let blocklists = self
-            .directory
-            .groups_of(node)
-            .iter()
-            .filter_map(|group| self.blocklists.get(group))
-            .flatten()
-            .cloned()
-            .collect();
         let rules = self.group_rules(node)?;
         let exits = self.compiler.exit_nodes(node).map_err(Error::Compile)?;
         let exit_users = if self.directory.is_exit_node(node) {
@@ -957,14 +837,6 @@ impl Snapshot {
         watched.sort_unstable();
         watched.dedup();
         let peers_out: Arc<[DeviceId]> = Arc::from(watched);
-        let allowed = self
-            .directory
-            .groups_of(node)
-            .iter()
-            .filter_map(|group| self.allowed.get(group))
-            .flatten()
-            .cloned()
-            .collect();
         let mut names = self.names_for(peers.values());
         names.account = self
             .directory
@@ -976,11 +848,7 @@ impl Snapshot {
                 version: self.version(),
                 peers,
                 rules: (*rules).clone(),
-                dns: NodeDns {
-                    blocklists,
-                    upstream: Vec::new(),
-                    allowed,
-                },
+                dns: self.node_dns(node),
                 outbound,
                 access: NodeAccess {
                     exits,

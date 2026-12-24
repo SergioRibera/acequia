@@ -34,7 +34,12 @@ fn collector(limits: AnalyticsLimits) -> Arc<Analytics> {
 }
 
 fn block(analytics: &Analytics, name: &str, pin: Option<[u8; 32]>, when: SystemTime) {
-    let source = BlockSource::List("https://lists.example".into());
+    // As the filter tells it: only its own endpoints come without a list.
+    let source = if pin.is_some() {
+        BlockSource::List("https://lists.example".into())
+    } else {
+        BlockSource::Local
+    };
     analytics.blocked(&BlockEvent {
         name,
         source: &source,

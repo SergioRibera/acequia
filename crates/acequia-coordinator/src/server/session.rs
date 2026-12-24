@@ -232,6 +232,8 @@ struct Streaming {
     rule_tags_sent: Option<[u8; 32]>,
     /// Digest of the block lists last explained.
     dns_lists_sent: Option<[u8; 32]>,
+    /// Digest of the DNS rules last given.
+    dns_rules_sent: Option<[u8; 32]>,
     /// When the node was last asked to replace its key.
     rotation_asked: Option<Instant>,
     /// When the device's upkeep was last looked at.
@@ -480,7 +482,7 @@ impl<C: Clock + 'static> Session<C> {
                             flow = self.offer_rule_tags().await;
                         }
                         if flow == Flow::Continue {
-                            flow = self.offer_dns_lists().await;
+                            flow = self.offer_dns().await;
                         }
                         if flow == Flow::Continue && self.upkeep_due() {
                             flow = self.upkeep().await;
@@ -1354,6 +1356,7 @@ impl<C: Clock + 'static> Session<C> {
             analytics_sent: None,
             rule_tags_sent: None,
             dns_lists_sent: None,
+            dns_rules_sent: None,
             rotation_asked: None,
             upkeep_at: Instant::now(),
         }));
@@ -1387,7 +1390,7 @@ impl<C: Clock + 'static> Session<C> {
         if flow != Flow::Continue {
             return flow;
         }
-        let flow = self.offer_dns_lists().await;
+        let flow = self.offer_dns().await;
         if flow != Flow::Continue {
             return flow;
         }
@@ -1641,6 +1644,16 @@ impl<C: Clock + 'static> Session<C> {
         self.send(ServerMessage::RuleTags(tags)).await
     }
 
+    /// Gives the node what its DNS filter needs: its rules, and its lists
+    /// in words.
+    async fn offer_dns(&mut self) -> Flow {
+        let flow = self.offer_dns_lists().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        self.offer_dns_rules().await
+    }
+
     /// Tells the node how to explain what its block lists block, when that
     /// changed since last told.
     async fn offer_dns_lists(&mut self) -> Flow {
@@ -1669,6 +1682,31 @@ impl<C: Clock + 'static> Session<C> {
         }
         streaming.dns_lists_sent = Some(digest);
         self.send(ServerMessage::DnsLists(lists)).await
+    }
+
+    /// Gives the node its DNS rules, when they changed since last given.
+    async fn offer_dns_rules(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let rules = match self.shared.coordinator.dns_rules_of(streaming.device).await {
+            Ok(rules) => rules,
+            Err(error) => {
+                tracing::debug!(session = %self.id, %error, "DNS rules not read");
+                return Flow::Continue;
+            }
+        };
+        // Without its time, which is news every time.
+        let digest = postcard::to_allocvec(&(&rules.lists, &rules.rules))
+            .map_or([0; 32], |bytes| *blake3::hash(&bytes).as_bytes());
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.dns_rules_sent == Some(digest) {
+            return Flow::Continue;
+        }
+        streaming.dns_rules_sent = Some(digest);
+        self.send(ServerMessage::DnsRules(rules)).await
     }
 
     /// Takes a request token; false when the session is over its rate.
@@ -2217,7 +2255,7 @@ impl<C: Clock + 'static> Session<C> {
             if flow != Flow::Continue {
                 return flow;
             }
-            let flow = self.offer_dns_lists().await;
+            let flow = self.offer_dns().await;
             if flow != Flow::Continue {
                 return flow;
             }

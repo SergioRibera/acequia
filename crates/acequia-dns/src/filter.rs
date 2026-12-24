@@ -1,6 +1,12 @@
 //! Name filtering: blocklists, allowlist overrides and browser DoH bypass
 //! handling. A [`Filter`] is immutable; the resolver swaps whole filters.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use acequia_core::control::DnsLevel;
+use acequia_core::schedule::{Schedule, Timestamp};
+
 use crate::blocklist::set::{NameHashes, RuleSet, hash_name, normalize};
 use crate::blocklist::{BlockSource, Blocklist};
 
@@ -78,20 +84,36 @@ pub(crate) enum Verdict<'a> {
     Canary,
 }
 
+/// A verdict and whether it depends on the time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Decision<'a> {
+    pub(crate) verdict: Verdict<'a>,
+    /// A rule with hours or an end names it: an answer is not to be kept
+    /// for longer than [`TIMED_TTL`].
+    pub(crate) timed: bool,
+}
+
+/// Longest TTL, in seconds, of an answer a rule with hours or an end may
+/// change.
+pub const TIMED_TTL: u32 = 60;
+
 /// The set of names the stub refuses to resolve.
+///
+/// Rules ([`FilterRule`]) say which lists and names apply, to block or to
+/// allow, and when. The one closest to the device wins; between two as
+/// close, allowing does. Public DNS-over-HTTPS endpoints stay blocked
+/// whatever a rule allows.
 #[derive(Clone, Debug)]
 pub struct Filter {
-    /// Blocking rules per source, in the order the lists were added, each
-    /// rule only in the first list holding it (a name is attributed to
-    /// that list).
-    block: Vec<Attributed>,
-    allow: RuleSet,
-    /// The allowed domains given to [`FilterBuilder::allow`], by hash, to
-    /// say which one let a name through.
-    allow_entries: Vec<(u64, std::sync::Arc<str>)>,
+    lists: Vec<Attributed>,
+    rules: Vec<Compiled>,
     doh: RuleSet,
     response: BlockResponse,
     ttl: u32,
+    /// What to add to this device's clock to have the coordinator's.
+    clock_ahead: i64,
+    /// Which rules apply, until when.
+    moment: Arc<Mutex<Arc<Moment>>>,
 }
 
 /// A list's rules with what they are attributed to.
@@ -100,6 +122,99 @@ struct Attributed {
     source: BlockSource,
     pin: Option<[u8; 32]>,
     rules: RuleSet,
+    /// The list's own exceptions: allowed by a rule that blocks with it.
+    exceptions: RuleSet,
+}
+
+/// A rule of a [`Filter`].
+#[derive(Clone, Debug)]
+pub struct FilterRule {
+    /// What a name of `names` is attributed to when it blocks.
+    pub label: String,
+    /// Allows instead of blocking.
+    pub allow: bool,
+    /// How close to the device it was written.
+    pub level: DnsLevel,
+    /// Positions of the lists given to [`FilterBuilder::blocklist`].
+    pub lists: Vec<usize>,
+    /// Names, with their subdomains; what cannot be a name is skipped.
+    pub names: Vec<String>,
+    /// Also blocks the [`DOH_ENDPOINTS`].
+    pub block_doh: bool,
+    /// Hours it applies in; always when `None`.
+    pub schedule: Option<Schedule>,
+    /// When it ends (Unix seconds).
+    pub until: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+struct Compiled {
+    source: BlockSource,
+    allow: bool,
+    level: DnsLevel,
+    lists: Vec<usize>,
+    names: Vec<(u64, Arc<str>)>,
+    block_doh: bool,
+    schedule: Option<Schedule>,
+    until: Option<i64>,
+}
+
+impl Compiled {
+    const fn timed(&self) -> bool {
+        self.schedule.is_some() || self.until.is_some()
+    }
+
+    /// Whether it applies at `now`, and when that changes.
+    fn state(&self, now: i64) -> (bool, Option<i64>) {
+        if self.until.is_some_and(|until| until <= now) {
+            return (false, None);
+        }
+        let Some(schedule) = &self.schedule else {
+            return (true, self.until);
+        };
+        let at = Timestamp::from_unix_seconds(now);
+        let next = schedule.next_change(at).map(Timestamp::as_unix_seconds);
+        let active = schedule.is_active(at);
+        // Closed until after its end is closed for good.
+        let changes = match (next, self.until) {
+            (Some(next), Some(until)) if active => Some(next.min(until)),
+            (Some(next), Some(until)) => (next < until).then_some(next),
+            (next, _) => next,
+        };
+        (active, changes)
+    }
+}
+
+/// Which rules apply in `[from, to)`.
+#[derive(Debug)]
+struct Moment {
+    from: i64,
+    to: i64,
+    active: Vec<bool>,
+}
+
+/// A rule that names a looked up name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Considered {
+    /// Position of the rule in the order given.
+    pub rule: usize,
+    /// The list that holds the name; `None` when the rule itself does.
+    pub list: Option<usize>,
+    /// Lets the name through: the rule allows, or the list it blocks with
+    /// makes an exception.
+    pub allows: bool,
+    /// The rule applies now.
+    pub active: bool,
+    /// It blocks a public DNS-over-HTTPS endpoint.
+    pub doh: bool,
+    level: DnsLevel,
+}
+
+impl Considered {
+    /// Greater decides over smaller.
+    const fn strength(&self) -> (bool, bool, DnsLevel, bool) {
+        (self.active, self.doh, self.level, self.allows)
+    }
 }
 
 /// Default TTL of blocked answers, seconds.
@@ -134,39 +249,144 @@ impl Filter {
     /// Number of blocking rules, DoH endpoints included.
     #[must_use]
     pub fn block_rules(&self) -> usize {
-        self.block
+        let doh = self.rules.iter().any(|rule| rule.block_doh);
+        self.lists
             .iter()
             .map(|list| list.rules.len())
             .sum::<usize>()
-            + self.doh.len()
+            + if doh { self.doh.len() } else { 0 }
     }
 
-    /// Decision for `name` (normalized: lowercase, no trailing dot).
-    pub(crate) fn check(&self, name: &str) -> Verdict<'_> {
-        if name == FIREFOX_CANARY {
-            return Verdict::Canary;
-        }
-        let hashes = NameHashes::new(name);
-        let listed = self.block.iter().find(|list| list.rules.matches(&hashes));
-        if self.allow.matches(&hashes) {
-            return if listed.is_some() || self.doh.matches(&hashes) {
-                let entry = self
-                    .allow_entries
+    /// Whether each rule applies at `now` (Unix seconds of this device)
+    /// and when that changes by itself, in the coordinator's time.
+    #[must_use]
+    pub fn states(&self, now: i64) -> Vec<(bool, Option<i64>)> {
+        let now = now.saturating_add(self.clock_ahead);
+        self.rules.iter().map(|rule| rule.state(now)).collect()
+    }
+
+    /// The rules in force at `now`, worked out again only when one starts
+    /// or ends (or the clock went back).
+    fn moment(&self, now: i64) -> Arc<Moment> {
+        let mut held = self.moment.lock().unwrap_or_else(PoisonError::into_inner);
+        if !(held.from..held.to).contains(&now) {
+            let states: Vec<_> = self.rules.iter().map(|rule| rule.state(now)).collect();
+            *held = Arc::new(Moment {
+                from: now,
+                to: states
                     .iter()
-                    .find(|(hash, _)| hashes.all().contains(hash))
-                    .map(|(_, entry)| &**entry);
-                Verdict::Overridden(entry)
-            } else {
-                Verdict::Pass
+                    .filter_map(|(_, changes)| *changes)
+                    .min()
+                    .unwrap_or(i64::MAX),
+                active: states.into_iter().map(|(active, _)| active).collect(),
+            });
+        }
+        Arc::clone(&held)
+    }
+
+    /// The rules that name `name` at `now` (Unix seconds of this device),
+    /// the one that decides first.
+    #[must_use]
+    pub fn consider(&self, name: &str, now: i64) -> Vec<Considered> {
+        let Some(name) = normalize(name) else {
+            return Vec::new();
+        };
+        let mut found = self.considered(&NameHashes::new(&name), now);
+        // Stable: among equals the first rule stays first.
+        found.sort_by_key(|one| std::cmp::Reverse(one.strength()));
+        found
+    }
+
+    fn considered(&self, hashes: &NameHashes, now: i64) -> Vec<Considered> {
+        let moment = self.moment(now.saturating_add(self.clock_ahead));
+        // Each list is looked at once, whatever the rules that name it.
+        let mut held: Vec<Option<(bool, bool)>> = vec![None; self.lists.len()];
+        let mut found = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
+            let one = |list, allows, doh| Considered {
+                rule: index,
+                list,
+                allows,
+                active: moment.active.get(index).copied().unwrap_or_default(),
+                doh,
+                level: rule.level,
+            };
+            for &at in &rule.lists {
+                let (Some(list), Some(held)) = (self.lists.get(at), held.get_mut(at)) else {
+                    continue;
+                };
+                let (blocks, excepts) = *held.get_or_insert_with(|| {
+                    (list.rules.matches(hashes), list.exceptions.matches(hashes))
+                });
+                if blocks {
+                    found.push(one(Some(at), rule.allow, false));
+                }
+                if excepts && !rule.allow {
+                    found.push(one(Some(at), true, false));
+                }
+            }
+            if rule.entry(hashes).is_some() {
+                found.push(one(None, rule.allow, false));
+            }
+            if rule.block_doh && self.doh.matches(hashes) {
+                found.push(one(None, false, true));
+            }
+        }
+        found
+    }
+
+    /// Decision for `name` (normalized: lowercase, no trailing dot) at
+    /// `now` (Unix seconds of this device).
+    pub(crate) fn check(&self, name: &str, now: i64) -> Decision<'_> {
+        if name == FIREFOX_CANARY {
+            return Decision {
+                verdict: Verdict::Canary,
+                timed: false,
             };
         }
-        if let Some(list) = listed {
-            Verdict::Block(&list.source, list.pin.as_ref())
-        } else if self.doh.matches(&hashes) {
-            Verdict::Block(&LOCAL, None)
-        } else {
-            Verdict::Pass
+        let hashes = NameHashes::new(name);
+        let found = self.considered(&hashes, now);
+        let rule_of = |one: &Considered| self.rules.get(one.rule);
+        let timed = found
+            .iter()
+            .any(|one| rule_of(one).is_some_and(Compiled::timed));
+        let mut winner: Option<&Considered> = None;
+        for one in found.iter().filter(|one| one.active) {
+            if winner.is_none_or(|best| one.strength() > best.strength()) {
+                winner = Some(one);
+            }
         }
+        let verdict = match winner {
+            None => Verdict::Pass,
+            Some(one) if one.allows => {
+                if found.iter().any(|other| other.active && !other.allows) {
+                    let entry = match one.list {
+                        None => rule_of(one).and_then(|rule| rule.entry(&hashes)),
+                        Some(_) => None,
+                    };
+                    Verdict::Overridden(entry)
+                } else {
+                    Verdict::Pass
+                }
+            }
+            Some(one) if one.doh => Verdict::Block(&LOCAL, None),
+            Some(one) => match (one.list.and_then(|at| self.lists.get(at)), rule_of(one)) {
+                (Some(list), _) => Verdict::Block(&list.source, list.pin.as_ref()),
+                (None, Some(rule)) => Verdict::Block(&rule.source, None),
+                (None, None) => Verdict::Pass,
+            },
+        };
+        Decision { verdict, timed }
+    }
+}
+
+impl Compiled {
+    /// The name of the rule that covers the one behind `hashes`.
+    fn entry(&self, hashes: &NameHashes) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(hash, _)| hashes.all().contains(hash))
+            .map(|(_, name)| &**name)
     }
 }
 
@@ -174,20 +394,24 @@ impl Filter {
 #[derive(Debug)]
 pub struct FilterBuilder {
     lists: Vec<Blocklist>,
-    allow: Vec<(u64, std::sync::Arc<str>)>,
+    rules: Vec<FilterRule>,
+    allow: Vec<String>,
     block_doh: bool,
     response: BlockResponse,
     ttl: u32,
+    clock_ahead: i64,
 }
 
 impl Default for FilterBuilder {
     fn default() -> Self {
         Self {
             lists: Vec::new(),
+            rules: Vec::new(),
             allow: Vec::new(),
             block_doh: false,
             response: BlockResponse::default(),
             ttl: DEFAULT_BLOCKED_TTL,
+            clock_ahead: 0,
         }
     }
 }
@@ -201,10 +425,25 @@ pub struct InvalidRuleName {
 }
 
 impl FilterBuilder {
-    /// Applies `list`.
+    /// Applies `list`: to every name when no rule is given
+    /// ([`FilterBuilder::rule`]), as the rules say otherwise.
     #[must_use]
     pub fn blocklist(mut self, list: Blocklist) -> Self {
         self.lists.push(list);
+        self
+    }
+
+    /// Adds a rule. Lists no rule names do nothing.
+    #[must_use]
+    pub fn rule(mut self, rule: FilterRule) -> Self {
+        self.rules.push(rule);
+        self
+    }
+
+    /// Adds `seconds` to this device's clock when a rule asks the time.
+    #[must_use]
+    pub const fn clock_ahead(mut self, seconds: i64) -> Self {
+        self.clock_ahead = seconds;
         self
     }
 
@@ -218,7 +457,7 @@ impl FilterBuilder {
         let name = normalize(domain).ok_or_else(|| InvalidRuleName {
             name: domain.to_owned(),
         })?;
-        self.allow.push((hash_name(&name), name.into()));
+        self.allow.push(name);
         Ok(self)
     }
 
@@ -229,7 +468,7 @@ impl FilterBuilder {
     pub fn allow_domains<'a>(mut self, domains: impl IntoIterator<Item = &'a str>) -> Self {
         for domain in domains {
             if let Some(name) = normalize(domain) {
-                self.allow.push((hash_name(&name), name.into()));
+                self.allow.push(name);
             } else {
                 tracing::debug!("allowed domain skipped: not a rule name");
             }
@@ -258,43 +497,113 @@ impl FilterBuilder {
         self
     }
 
-    /// Merges the lists into one filter.
+    /// Makes the filter. Without rules, the lists and the endpoints are
+    /// one that blocks and the allowed domains one that allows.
     #[must_use]
     pub fn build(self) -> Filter {
-        let sets: Vec<&RuleSet> = self.lists.iter().map(|list| &list.block).collect();
-        let block = self
-            .lists
-            .iter()
-            .zip(RuleSet::disjoint(&sets))
-            .filter(|(_, rules)| !rules.is_empty())
+        let Self {
+            lists,
+            mut rules,
+            allow,
+            block_doh,
+            response,
+            ttl,
+            clock_ahead,
+        } = self;
+        let always = |allow, lists, names, block_doh| FilterRule {
+            label: String::new(),
+            allow,
+            level: DnsLevel::Group,
+            lists,
+            names,
+            block_doh,
+            schedule: None,
+            until: None,
+        };
+        if rules.is_empty() && (!lists.is_empty() || block_doh) {
+            rules.push(always(
+                false,
+                (0..lists.len()).collect(),
+                Vec::new(),
+                block_doh,
+            ));
+        }
+        if !allow.is_empty() {
+            rules.push(always(true, Vec::new(), allow, false));
+        }
+        let sets = Self::sets(&lists, &rules);
+        let lists = lists
+            .into_iter()
+            .zip(sets)
             .map(|(list, rules)| Attributed {
                 source: list.source(),
                 pin: list.pin().copied(),
                 rules,
+                exceptions: list.allow,
             })
             .collect();
-        let list_allow = RuleSet::merge(self.lists.iter().map(|list| &list.allow));
-        let local_allow = RuleSet {
-            exact: std::iter::empty().collect(),
-            subtree: self.allow.iter().map(|(hash, _)| *hash).collect(),
-        };
-        let allow = RuleSet::merge([&list_allow, &local_allow]);
-        let doh = if self.block_doh {
-            RuleSet {
+        let rules = rules
+            .into_iter()
+            .map(|rule| Compiled {
+                source: if rule.label.is_empty() {
+                    BlockSource::Local
+                } else {
+                    BlockSource::List(rule.label.into())
+                },
+                allow: rule.allow,
+                level: rule.level,
+                lists: rule.lists,
+                names: rule
+                    .names
+                    .iter()
+                    .filter_map(|name| normalize(name))
+                    .map(|name| (hash_name(&name), name.into()))
+                    .collect(),
+                block_doh: rule.block_doh && !rule.allow,
+                schedule: rule.schedule,
+                until: rule.until,
+            })
+            .collect();
+        Filter {
+            lists,
+            rules,
+            doh: RuleSet {
                 exact: std::iter::empty().collect(),
                 subtree: DOH_ENDPOINTS.iter().map(|name| hash_name(name)).collect(),
-            }
-        } else {
-            RuleSet::default()
-        };
-        Filter {
-            block,
-            allow,
-            allow_entries: self.allow,
-            doh,
-            response: self.response,
-            ttl: self.ttl,
+            },
+            response,
+            ttl,
+            clock_ahead,
+            moment: Arc::new(Mutex::new(Arc::new(Moment {
+                from: 0,
+                to: 0,
+                active: Vec::new(),
+            }))),
         }
+    }
+
+    /// The names each list blocks. Lists the same rules name share what
+    /// repeats: it stays in the first of them only, which is the one a
+    /// name is attributed to.
+    fn sets(lists: &[Blocklist], rules: &[FilterRule]) -> Vec<RuleSet> {
+        let mut alike: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+        for at in 0..lists.len() {
+            let named_by = (0..rules.len())
+                .filter(|&rule| rules[rule].lists.contains(&at))
+                .collect();
+            alike.entry(named_by).or_default().push(at);
+        }
+        let mut sets = vec![RuleSet::default(); lists.len()];
+        for (named_by, members) in alike {
+            if named_by.is_empty() {
+                continue;
+            }
+            let held: Vec<&RuleSet> = members.iter().map(|&at| &lists[at].block).collect();
+            for (at, set) in members.into_iter().zip(RuleSet::disjoint(&held)) {
+                sets[at] = set;
+            }
+        }
+        sets
     }
 }
 
@@ -310,8 +619,14 @@ mod tests {
 
     #[test]
     fn canary_always_answers() {
-        assert_eq!(Filter::default().check(FIREFOX_CANARY), Verdict::Canary);
-        assert_eq!(Filter::default().check("example.com"), Verdict::Pass);
+        assert_eq!(
+            Filter::default().check(FIREFOX_CANARY, 0).verdict,
+            Verdict::Canary
+        );
+        assert_eq!(
+            Filter::default().check("example.com", 0).verdict,
+            Verdict::Pass
+        );
     }
 
     #[test]
@@ -322,20 +637,23 @@ mod tests {
             .allow("ok.ads.example")
             .unwrap()
             .build();
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL, None));
         assert_eq!(
-            filter.check("x.tracker.example"),
+            filter.check("ads.example", 0).verdict,
             Verdict::Block(&LOCAL, None)
         );
         assert_eq!(
-            filter.check("ok.ads.example"),
+            filter.check("x.tracker.example", 0).verdict,
+            Verdict::Block(&LOCAL, None)
+        );
+        assert_eq!(
+            filter.check("ok.ads.example", 0).verdict,
             Verdict::Overridden(Some("ok.ads.example"))
         );
         assert_eq!(
-            filter.check("deep.ok.ads.example"),
+            filter.check("deep.ok.ads.example", 0).verdict,
             Verdict::Overridden(Some("ok.ads.example"))
         );
-        assert_eq!(filter.check("example"), Verdict::Pass);
+        assert_eq!(filter.check("example", 0).verdict, Verdict::Pass);
         assert_eq!(filter.block_rules(), 2);
     }
 
@@ -348,8 +666,14 @@ mod tests {
                 b"@@||cdn.ads.example^\n",
             ))
             .build();
-        assert_eq!(filter.check("cdn.ads.example"), Verdict::Overridden(None));
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&LOCAL, None));
+        assert_eq!(
+            filter.check("cdn.ads.example", 0).verdict,
+            Verdict::Overridden(None)
+        );
+        assert_eq!(
+            filter.check("ads.example", 0).verdict,
+            Verdict::Block(&LOCAL, None)
+        );
     }
 
     #[test]
@@ -361,26 +685,38 @@ mod tests {
             .blocklist(list("ads.example\ntracker.example\n").with_origin("https://two.example"))
             .block_doh_endpoints(true)
             .build();
-        assert_eq!(filter.check("ads.example"), Verdict::Block(&first, None));
         assert_eq!(
-            filter.check("x.tracker.example"),
+            filter.check("ads.example", 0).verdict,
+            Verdict::Block(&first, None)
+        );
+        assert_eq!(
+            filter.check("x.tracker.example", 0).verdict,
             Verdict::Block(&second, None)
         );
-        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL, None));
+        assert_eq!(
+            filter.check("dns.google", 0).verdict,
+            Verdict::Block(&LOCAL, None)
+        );
         assert_eq!(filter.block_rules(), 2 + DOH_ENDPOINTS.len());
     }
 
     #[test]
     fn doh_endpoints_only_when_enabled() {
-        assert_eq!(Filter::default().check("dns.google"), Verdict::Pass);
-        let filter = Filter::builder().block_doh_endpoints(true).build();
-        assert_eq!(filter.check("dns.google"), Verdict::Block(&LOCAL, None));
         assert_eq!(
-            filter.check("mozilla.cloudflare-dns.com"),
+            Filter::default().check("dns.google", 0).verdict,
+            Verdict::Pass
+        );
+        let filter = Filter::builder().block_doh_endpoints(true).build();
+        assert_eq!(
+            filter.check("dns.google", 0).verdict,
             Verdict::Block(&LOCAL, None)
         );
         assert_eq!(
-            filter.check("mask.icloud.com"),
+            filter.check("mozilla.cloudflare-dns.com", 0).verdict,
+            Verdict::Block(&LOCAL, None)
+        );
+        assert_eq!(
+            filter.check("mask.icloud.com", 0).verdict,
             Verdict::Block(&LOCAL, None)
         );
         let allowed = Filter::builder()
@@ -389,13 +725,166 @@ mod tests {
             .unwrap()
             .build();
         assert_eq!(
-            allowed.check("dns.google"),
-            Verdict::Overridden(Some("dns.google"))
+            allowed.check("dns.google", 0).verdict,
+            Verdict::Block(&LOCAL, None),
+            "allowing a name opens no way around the filter"
         );
     }
 
     #[test]
     fn invalid_allow_rule() {
         assert!(Filter::builder().allow("localhost").is_err());
+    }
+
+    fn rule(allow: bool, level: DnsLevel) -> FilterRule {
+        FilterRule {
+            label: "the rule".to_owned(),
+            allow,
+            level,
+            lists: Vec::new(),
+            names: Vec::new(),
+            block_doh: false,
+            schedule: None,
+            until: None,
+        }
+    }
+
+    fn blocked(filter: &Filter, name: &str, now: i64) -> bool {
+        matches!(filter.check(name, now).verdict, Verdict::Block(..))
+    }
+
+    #[test]
+    fn the_closest_rule_wins_and_allowing_breaks_ties() {
+        use DnsLevel::{Everyone, Group, Person};
+        let levels = [Everyone, Group, Person];
+        for block in levels {
+            for allow in levels {
+                let filter = Filter::builder()
+                    .blocklist(list("social.example\n"))
+                    .rule(FilterRule {
+                        lists: vec![0],
+                        ..rule(false, block)
+                    })
+                    .rule(FilterRule {
+                        names: vec!["social.example".to_owned()],
+                        ..rule(true, allow)
+                    })
+                    .build();
+                assert_eq!(
+                    blocked(&filter, "www.social.example", 0),
+                    block > allow,
+                    "block for {block:?}, allow for {allow:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_allow_with_a_list_lets_its_names_through() {
+        let filter = Filter::builder()
+            .blocklist(list("social.example\n"))
+            .blocklist(list("social.example\nads.example\n"))
+            .rule(FilterRule {
+                lists: vec![0, 1],
+                ..rule(false, DnsLevel::Group)
+            })
+            .rule(FilterRule {
+                lists: vec![0],
+                ..rule(true, DnsLevel::Person)
+            })
+            .build();
+        assert!(!blocked(&filter, "social.example", 0));
+        assert!(blocked(&filter, "ads.example", 0));
+    }
+
+    #[test]
+    fn a_list_shared_with_a_closed_rule_still_blocks() {
+        let filter = Filter::builder()
+            .blocklist(list("a.example\n"))
+            .blocklist(list("a.example\nb.example\n"))
+            .rule(FilterRule {
+                lists: vec![0],
+                until: Some(100),
+                ..rule(false, DnsLevel::Group)
+            })
+            .rule(FilterRule {
+                lists: vec![1],
+                ..rule(false, DnsLevel::Group)
+            })
+            .build();
+        assert!(blocked(&filter, "a.example", 50));
+        assert!(blocked(&filter, "a.example", 150));
+    }
+
+    #[test]
+    fn hours_and_ends_open_and_close_by_themselves() {
+        // Thursday 1970-01-01.
+        let hours: Schedule = "thu 09:00-18:00 UTC".parse().unwrap();
+        let hour = 3600;
+        let filter = Filter::builder()
+            .rule(FilterRule {
+                names: vec!["social.example".to_owned()],
+                schedule: Some(hours),
+                until: Some(12 * hour),
+                ..rule(false, DnsLevel::Group)
+            })
+            .build();
+        for (now, expected) in [
+            (0, false),
+            (9 * hour - 1, false),
+            (9 * hour, true),
+            (12 * hour - 1, true),
+            (12 * hour, false),
+            (24 * 7 * hour + 10 * hour, false),
+            // The clock goes back.
+            (10 * hour, true),
+        ] {
+            assert_eq!(blocked(&filter, "social.example", now), expected, "{now}");
+            assert!(filter.check("social.example", now).timed);
+            assert!(!filter.check("other.example", now).timed);
+        }
+        assert_eq!(filter.states(0), [(false, Some(9 * hour))]);
+        assert_eq!(filter.states(10 * hour), [(true, Some(12 * hour))]);
+        assert_eq!(filter.states(13 * hour), [(false, None)]);
+    }
+
+    #[test]
+    fn the_coordinator_s_clock_moves_the_hours() {
+        let filter = Filter::builder()
+            .clock_ahead(1000)
+            .rule(FilterRule {
+                names: vec!["social.example".to_owned()],
+                until: Some(1500),
+                ..rule(false, DnsLevel::Group)
+            })
+            .build();
+        assert!(blocked(&filter, "social.example", 499));
+        assert!(!blocked(&filter, "social.example", 500));
+    }
+
+    #[test]
+    fn considered_rules_say_which_decides() {
+        let filter = Filter::builder()
+            .blocklist(list("social.example\n"))
+            .rule(FilterRule {
+                lists: vec![0],
+                ..rule(false, DnsLevel::Group)
+            })
+            .rule(FilterRule {
+                names: vec!["social.example".to_owned()],
+                until: Some(10),
+                ..rule(true, DnsLevel::Person)
+            })
+            .build();
+        let order = |now| -> Vec<(usize, bool)> {
+            filter
+                .consider("WWW.social.example.", now)
+                .iter()
+                .map(|one| (one.rule, one.active))
+                .collect()
+        };
+        assert_eq!(order(0), [(1, true), (0, true)]);
+        assert_eq!(order(20), [(0, true), (1, false)]);
+        assert_eq!(filter.consider("other.example", 0), []);
     }
 }

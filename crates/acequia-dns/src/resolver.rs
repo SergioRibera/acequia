@@ -20,7 +20,7 @@ use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{DNSClass, LowerName, RData, Record, RecordType};
 
 use crate::cache::{Cache, CacheConfig, CacheKey, Cached};
-use crate::filter::{BlockResponse, Filter, Verdict};
+use crate::filter::{BlockResponse, Decision, Filter, TIMED_TTL, Verdict};
 use crate::forward::{ForwardConfig, Forwarder, Upstreams};
 use crate::history::{BlockEvent, BlockSink};
 use crate::stats::{Counters, Stats};
@@ -146,6 +146,12 @@ impl Resolver {
             .unwrap_or_else(PoisonError::into_inner) = lookup;
     }
 
+    /// The filter in force.
+    #[must_use]
+    pub fn filter(&self) -> Arc<Filter> {
+        Arc::clone(&self.filter.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Replaces the filter (after blocklists or filter settings change).
     pub fn set_filter(&self, filter: Filter) {
         tracing::info!(rules = filter.block_rules(), "DNS filter updated");
@@ -241,10 +247,12 @@ impl Resolver {
             return response;
         }
 
-        let filter = Arc::clone(&self.filter.read().unwrap_or_else(PoisonError::into_inner));
+        let filter = self.filter();
         let normalized = query.name().to_lowercase().to_ascii();
         let normalized = normalized.strip_suffix('.').unwrap_or(&normalized);
-        match filter.check(normalized) {
+        let at = SystemTime::now();
+        let Decision { verdict, timed } = filter.check(normalized, unix_seconds(at));
+        match verdict {
             Verdict::Canary => {
                 Counters::bump(&self.counters.canary);
                 tracing::debug!("answered the Firefox DoH canary");
@@ -267,7 +275,7 @@ impl Resolver {
                         name: normalized,
                         source,
                         pin,
-                        at: SystemTime::now(),
+                        at,
                     });
                 }
                 blocked(&mut response, query, &filter);
@@ -286,7 +294,11 @@ impl Resolver {
             Verdict::Pass => {}
         }
 
-        self.recurse(request, query, response).await
+        let mut answer = self.recurse(request, query, response).await;
+        if timed {
+            shorten(&mut answer);
+        }
+        answer
     }
 
     /// The mesh records' answer, after asking the [`MeshLookup`] for a
@@ -419,6 +431,25 @@ fn format_error(request: &[u8]) -> Option<Vec<u8>> {
     Message::error_msg(id, OpCode::Query, ResponseCode::FormErr)
         .to_vec()
         .ok()
+}
+
+/// Keeps clients from holding on to an answer a rule may soon change.
+fn shorten(answer: &mut Message) {
+    for record in answer
+        .answers
+        .iter_mut()
+        .chain(&mut answer.authorities)
+        .chain(&mut answer.additionals)
+    {
+        record.ttl = record.ttl.min(TIMED_TTL);
+    }
+}
+
+fn unix_seconds(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or_default()
 }
 
 fn blocked(response: &mut Message, query: &Query, filter: &Filter) {

@@ -654,6 +654,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Diagnostics(_)
             | Request::DnsHistory(_)
             | Request::DnsLists
+            | Request::DnsRules
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
             | Request::AnalyticsPreview

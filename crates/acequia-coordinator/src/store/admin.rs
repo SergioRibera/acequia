@@ -1222,59 +1222,6 @@ impl Tx {
         Ok(())
     }
 
-    /// Allowed domains of every group that has some.
-    pub(crate) async fn allowed_domains(
-        &mut self,
-        org: OrgId,
-        group: Option<GroupId>,
-    ) -> Result<BTreeMap<GroupId, BTreeSet<String>>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT group_id, domain FROM group_allowed_domains \
-             WHERE org = $1 AND ($2 = 0 OR group_id = $3)",
-        )
-        .bind(org_blob(org))
-        .bind(i64::from(group.is_some()))
-        .bind(group.map_or_else(Vec::new, local_blob))
-        .fetch_all(&mut *self.inner)
-        .await
-        .map_err(StoreError::query("read allowed domains"))?;
-        let mut domains: BTreeMap<GroupId, BTreeSet<String>> = BTreeMap::new();
-        for row in &rows {
-            domains
-                .entry(row.get_id(org, "group_id")?)
-                .or_default()
-                .insert(row.get_text("domain")?);
-        }
-        Ok(domains)
-    }
-
-    /// Replaces a group's allowed domains; records the group for netmaps.
-    pub(crate) async fn set_allowed_domains(
-        &mut self,
-        group: GroupId,
-        domains: &BTreeSet<String>,
-    ) -> Result<(), StoreError> {
-        sqlx::query("DELETE FROM group_allowed_domains WHERE org = $1 AND group_id = $2")
-            .bind(org_blob(group.org()))
-            .bind(local_blob(group))
-            .execute(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("clear allowed domains"))?;
-        for domain in domains {
-            sqlx::query(
-                "INSERT INTO group_allowed_domains (org, group_id, domain) VALUES ($1, $2, $3)",
-            )
-            .bind(org_blob(group.org()))
-            .bind(local_blob(group))
-            .bind(domain.as_str())
-            .execute(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("add an allowed domain"))?;
-        }
-        self.record(Changed::Blocklist(group));
-        Ok(())
-    }
-
     // --- Shares ---
 
     pub(crate) async fn shares(&mut self, org: OrgId) -> Result<Vec<ShareRow>, StoreError> {

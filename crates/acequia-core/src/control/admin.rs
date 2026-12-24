@@ -26,6 +26,7 @@ mod analytics;
 mod ask;
 mod dns_lists;
 mod dns_presets;
+mod dns_rules;
 mod identity;
 mod reauth;
 mod scim;
@@ -49,6 +50,11 @@ pub use dns_lists::{
     DnsListProblem, DnsListSource, DnsListSpec, DnsListView,
 };
 pub use dns_presets::{DNS_LIST_PRESETS, DnsListCategory, DnsListPreset, dns_list_name};
+pub use dns_rules::{
+    DNS_RULE_LISTS_MAX, DNS_RULE_NAME_MAX, DNS_RULE_NAMES_MAX, DNS_RULE_WHO_MAX, DNS_RULES_MAX,
+    DNS_RULES_NAMES_MAX, DnsExplainedRule, DnsExplanation, DnsOutcome, DnsRuleRole, DnsRuleSpec,
+    DnsRuleView,
+};
 pub use identity::IdentityProviderView;
 pub use reauth::{
     REAUTH_DEVICES_MAX, REAUTH_EXEMPT_MAX, REAUTH_PERIOD_DAYS_MAX, REAUTH_WARNING_DAYS_DEFAULT,
@@ -70,9 +76,9 @@ use super::RequestId;
 use crate::bytes;
 use crate::{
     ApiToken, AskId, BlocklistFormat, ChangeRequestId, DeviceId, DeviceName, DnsListId,
-    DnsProfileId, GroupId, HostName, InviteCode, InviteId, InviteLink, IpNetwork, LocalId, OrgId,
-    PortRange, PostureCheck, PostureSource, PostureValue, Protocol, RuleId, ShareId, TokenId,
-    UserId, WebhookId,
+    DnsProfileId, DnsRuleId, GroupId, HostName, InviteCode, InviteId, InviteLink, IpNetwork,
+    LocalId, OrgId, PortRange, PostureCheck, PostureSource, PostureValue, Protocol, RuleId,
+    ShareId, TokenId, UserId, WebhookId,
 };
 
 /// Notes, reasons and descriptions are at most this many characters.
@@ -870,6 +876,20 @@ pub enum AdminCall {
         /// Which part, from 0.
         index: u32,
     },
+
+    // --- DNS rules ---
+    /// The organization's DNS rules, by name. Any role. They change
+    /// through [`Change::DnsRuleCreate`], [`Change::DnsRuleUpdate`],
+    /// [`Change::DnsRuleDelete`] and [`Change::DnsRuleEnable`].
+    DnsRules,
+    /// What the DNS rules do now with a name, and why
+    /// ([`AdminReply::DnsExplanation`]). Any role.
+    DnsExplain {
+        /// A person or a device.
+        who: Target,
+        /// The name.
+        name: String,
+    },
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -1232,6 +1252,27 @@ pub enum Change {
         /// The filter.
         filter: DnsGroupFilter,
     },
+    /// A new DNS rule.
+    DnsRuleCreate(DnsRuleSpec),
+    /// A DNS rule edited.
+    DnsRuleUpdate {
+        /// The rule.
+        id: DnsRuleId,
+        /// Its new form.
+        rule: DnsRuleSpec,
+    },
+    /// A DNS rule deleted.
+    DnsRuleDelete {
+        /// The rule.
+        id: DnsRuleId,
+    },
+    /// A DNS rule turned on or off.
+    DnsRuleEnable {
+        /// The rule.
+        id: DnsRuleId,
+        /// On or off.
+        enabled: bool,
+    },
 }
 
 /// A member of a group.
@@ -1368,6 +1409,10 @@ pub enum Field {
     Url,
     /// Events.
     Events,
+    /// Domain names of a DNS rule.
+    Domains,
+    /// When something ends.
+    Until,
 }
 
 /// One reason a request cannot be accepted.
@@ -2139,6 +2184,10 @@ pub enum AdminReply {
     DnsGroupFilter(DnsGroupFilterView),
     /// [`AdminCall::DnsListPart`].
     DnsListPart(DnsListPart),
+    /// [`AdminCall::DnsRules`].
+    DnsRules(Vec<DnsRuleView>),
+    /// [`AdminCall::DnsExplain`].
+    DnsExplanation(Box<DnsExplanation>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

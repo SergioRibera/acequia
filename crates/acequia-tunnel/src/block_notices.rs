@@ -12,10 +12,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use acequia_core::control::{DnsListNote, DnsLists};
+use acequia_core::control::{DnsLevel, DnsListNote, DnsLists, DnsRule, DnsRules};
+use acequia_core::schedule::{Schedule, Timestamp};
 use acequia_dns::{BlockEvent, BlockSink, BlockSource};
 use acequia_ipc::Event;
-use acequia_ipc::dns_history::{BlockedByList, DnsListInfo};
+use acequia_ipc::dns_history::{BlockedByList, DnsListInfo, DnsRuleInfo};
 
 use crate::status::{Audience, EventSink};
 
@@ -34,6 +35,40 @@ struct Words {
     /// When each list last spoke, within the hour.
     spoke: HashMap<String, VecDeque<SystemTime>>,
     names: VecDeque<(String, SystemTime)>,
+    rules: Arc<DnsRules>,
+    clock_ahead: i64,
+}
+
+/// `at` in Unix seconds; 0 before 1970.
+pub(crate) fn unix_seconds(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or_default()
+}
+
+/// A rule in force.
+struct InForce {
+    /// When it stops, in the coordinator's time.
+    until: Option<i64>,
+}
+
+/// `None` when `rule` is not in force at `now`, in the coordinator's time.
+fn in_force(rule: &DnsRule, now: i64) -> Option<InForce> {
+    if rule.until.is_some_and(|until| until <= now) {
+        return None;
+    }
+    let Some(spec) = &rule.schedule else {
+        return Some(InForce { until: rule.until });
+    };
+    let schedule = Schedule::try_from(spec).ok()?;
+    let at = Timestamp::from_unix_seconds(now);
+    schedule.is_active(at).then(|| {
+        let closes = schedule.next_change(at).map(Timestamp::as_unix_seconds);
+        InForce {
+            until: closes.into_iter().chain(rule.until).min(),
+        }
+    })
 }
 
 impl Words {
@@ -99,6 +134,40 @@ impl BlockNotices {
                 (note.blake3, (Arc::new(note.clone()), shown))
             })
             .collect();
+    }
+
+    /// The rules for this device, whose clock is `clock_ahead` seconds
+    /// behind the coordinator's.
+    pub(crate) fn set_rules(&self, rules: &Arc<DnsRules>, clock_ahead: i64) {
+        let mut words = self.words();
+        words.rules = Arc::clone(rules);
+        words.clock_ahead = clock_ahead;
+    }
+
+    /// The rules in force at `now` (Unix seconds of this device).
+    pub(crate) fn rules(&self, now: i64) -> Vec<DnsRuleInfo> {
+        let words = self.words();
+        let list_name = |at: &u16| {
+            let list = words.rules.lists.get(usize::from(*at))?;
+            Some(words.notes.get(&list.blake3)?.0.name.clone())
+        };
+        words
+            .rules
+            .rules
+            .iter()
+            .take(DnsRules::MAX)
+            .filter_map(|rule| {
+                let InForce { until } = in_force(rule, now.saturating_add(words.clock_ahead))?;
+                Some(DnsRuleInfo {
+                    label: rule.label.clone(),
+                    allows: rule.allows,
+                    personal: rule.level == DnsLevel::Person,
+                    lists: rule.lists.iter().filter_map(list_name).collect(),
+                    names: rule.names.clone(),
+                    until: until.map(|at| at.saturating_sub(words.clock_ahead)),
+                })
+            })
+            .collect()
     }
 
     /// The lists for the app, by name.

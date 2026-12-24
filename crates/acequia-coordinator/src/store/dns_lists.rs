@@ -1,13 +1,11 @@
 //! The organization's DNS block lists and the content approved of each.
 
-use std::collections::BTreeSet;
-
 use acequia_core::control::admin::{DNS_LIST_PART_SIZE, DnsListProblem};
-use acequia_core::{BlocklistFormat, DnsListId, GroupId, OrgId};
+use acequia_core::{BlocklistFormat, DnsListId, OrgId};
 use sqlx::any::AnyRow;
 
-use super::blocklists::{format_name, parse_format};
-use super::{Changed, RowExt as _, StoreError, Tx, flag, local_blob, org_blob};
+use super::dns_rules::{format_name, parse_format};
+use super::{RowExt as _, StoreError, Tx, flag, local_blob, org_blob};
 use crate::model::{BlocklistPin, Timestamp};
 
 /// A stored list.
@@ -17,7 +15,7 @@ pub(crate) struct DnsListRow {
     /// The URL until someone names it.
     pub(crate) name: String,
     pub(crate) reason: String,
-    /// What group assignments name it by ([`DnsListRow::file_url`] for a
+    /// Where it is downloaded from ([`DnsListRow::file_url`] for a
     /// file).
     pub(crate) url: String,
     /// The imported file's name; `None` for a list with a URL.
@@ -183,39 +181,6 @@ impl Tx {
             .execute(&mut *self.inner)
             .await
             .map_err(StoreError::query("delete a DNS list"))?;
-        Ok(())
-    }
-
-    /// Makes the assignments of `old` follow `list`: its URL, format and
-    /// pin. A list without content yet leaves them the one they had.
-    /// Records the groups, whose members' netmaps or explanations change.
-    pub(crate) async fn follow_dns_list(
-        &mut self,
-        old: &str,
-        list: &DnsListRow,
-    ) -> Result<(), StoreError> {
-        let org = list.id.org();
-        let groups: Vec<GroupId> = sqlx::query(
-            "UPDATE group_blocklists SET url = $3, format = $4, blake3 = COALESCE($5, blake3), \
-             pinned_at = COALESCE($6, pinned_at), checked_at = $7 \
-             WHERE org = $1 AND url = $2 RETURNING group_id",
-        )
-        .bind(org_blob(org))
-        .bind(old)
-        .bind(list.url.as_str())
-        .bind(format_name(list.format))
-        .bind(list.pin.map(|pin| pin.blake3.to_vec()))
-        .bind(list.pin.map(|pin| pin.pinned_at.0))
-        .bind(list.checked_at.map(|at| at.0))
-        .fetch_all(&mut *self.inner)
-        .await
-        .map_err(StoreError::query("update a DNS list's groups"))?
-        .iter()
-        .map(|row| row.get_id(org, "group_id"))
-        .collect::<Result<_, _>>()?;
-        for group in groups {
-            self.record(Changed::Blocklist(group));
-        }
         Ok(())
     }
 
@@ -457,9 +422,8 @@ impl Tx {
         uploads: Timestamp,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "UPDATE dns_list_contents SET used_at = $2 WHERE org = $1 AND (blake3 IN \
-             (SELECT blake3 FROM dns_lists WHERE org = $1 AND blake3 IS NOT NULL) OR blake3 IN \
-             (SELECT blake3 FROM group_blocklists WHERE org = $1 AND blake3 IS NOT NULL))",
+            "UPDATE dns_list_contents SET used_at = $2 WHERE org = $1 AND blake3 IN \
+             (SELECT blake3 FROM dns_lists WHERE org = $1 AND blake3 IS NOT NULL)",
         )
         .bind(org_blob(org))
         .bind(now.0)
@@ -482,44 +446,6 @@ impl Tx {
         for blake3 in &unused {
             self.drop_list_content(org, blake3).await?;
         }
-        Ok(())
-    }
-
-    // --- Public DNS-over-HTTPS ---
-
-    /// The groups whose members' filters also block public
-    /// DNS-over-HTTPS.
-    pub(crate) async fn doh_blocked(
-        &mut self,
-        org: OrgId,
-    ) -> Result<BTreeSet<GroupId>, StoreError> {
-        sqlx::query("SELECT group_id FROM group_block_doh WHERE org = $1")
-            .bind(org_blob(org))
-            .fetch_all(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("read who has DNS-over-HTTPS blocked"))?
-            .iter()
-            .map(|row| row.get_id(org, "group_id"))
-            .collect()
-    }
-
-    pub(crate) async fn set_doh_blocked(
-        &mut self,
-        group: GroupId,
-        blocked: bool,
-    ) -> Result<(), StoreError> {
-        let sql = if blocked {
-            "INSERT INTO group_block_doh (org, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
-        } else {
-            "DELETE FROM group_block_doh WHERE org = $1 AND group_id = $2"
-        };
-        sqlx::query(sql)
-            .bind(org_blob(group.org()))
-            .bind(local_blob(group))
-            .execute(&mut *self.inner)
-            .await
-            .map_err(StoreError::query("set whether DNS-over-HTTPS is blocked"))?;
-        self.record(Changed::Blocklist(group));
         Ok(())
     }
 }

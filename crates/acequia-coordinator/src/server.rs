@@ -1329,6 +1329,9 @@ async fn maintain<C: Clock + 'static>(shared: Arc<Shared<C>>) {
         if let Err(error) = coordinator.advance_schedule().await {
             tracing::warn!(%error, "cannot advance the schedule epoch");
         }
+        if let Err(error) = coordinator.end_dns_rules().await {
+            tracing::warn!(%error, "cannot turn off the DNS rules that ended");
+        }
         if last_sweep.elapsed() < shared.config.sweep_interval {
             continue;
         }

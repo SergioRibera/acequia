@@ -87,7 +87,7 @@ impl Names {
 
 /// The devices a selector covers now (own devices count nothing: they
 /// depend on who connects).
-pub(super) fn covered(
+pub(in crate::service) fn covered(
     snapshot: &Snapshot,
     org: acequia_core::OrgId,
     selector: &Selector,

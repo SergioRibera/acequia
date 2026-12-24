@@ -41,7 +41,7 @@ pub use self::inventory::inventory_facts;
 pub use self::net::{ExitSample, NetSample};
 use self::net::{Levels, NetHour, NetState};
 use crate::engine::Collecting;
-use acequia_dns::{BlockEvent, BlockSink, Stats};
+use acequia_dns::{BlockEvent, BlockSink, BlockSource, Stats};
 use acequia_ipc::analytics::{AnalyticsChange, AnalyticsPreview};
 use acequia_session::{RequestError, Session};
 
@@ -950,7 +950,11 @@ impl Analytics {
                     open.sketch.add(event.name, *pin);
                 }
             }
-            None => open.counters.doh_blocked = open.counters.doh_blocked.saturating_add(1),
+            None if *event.source == BlockSource::Local => {
+                open.counters.doh_blocked = open.counters.doh_blocked.saturating_add(1);
+            }
+            // A name of a rule: it is in no list to count it under.
+            None => {}
         }
     }
 

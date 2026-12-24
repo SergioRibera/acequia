@@ -211,6 +211,8 @@ pub enum Request {
     /// The lists the active network's filter applies, in words
     /// ([`Reply::DnsLists`]).
     DnsLists,
+    /// The DNS rules in force on the device now ([`Reply::DnsRules`]).
+    DnsRules,
 }
 
 impl Request {
@@ -256,6 +258,7 @@ impl Request {
             | Self::ClearDnsHistory
             | Self::RecordDnsHistory { .. }
             | Self::DnsLists
+            | Self::DnsRules
             | Self::AnalyticsPreview => Access::Account,
         }
     }
@@ -341,6 +344,7 @@ impl Request {
             Self::LocalNetwork => "local-network",
             Self::SetLocalNetwork { .. } => "set-local-network",
             Self::DnsLists => "dns-lists",
+            Self::DnsRules => "dns-rules",
         }
     }
 }
@@ -826,6 +830,8 @@ pub enum Reply {
     LocalNetwork(LocalNetwork),
     /// For [`Request::DnsLists`].
     DnsLists(Vec<crate::dns_history::DnsListInfo>),
+    /// For [`Request::DnsRules`].
+    DnsRules(Vec<crate::dns_history::DnsRuleInfo>),
 }
 
 /// The network the device is connected to while an exit node is in use:

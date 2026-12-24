@@ -18,6 +18,7 @@
 pub(crate) mod analytics;
 pub(crate) mod client;
 pub use client::ForwardedHeader;
+pub mod dns;
 pub(crate) mod limits;
 pub(crate) mod routes;
 pub mod schema;
@@ -312,6 +313,8 @@ const fn field_name(field: Field) -> &'static str {
         Field::Request => "request",
         Field::Url => "url",
         Field::Events => "events",
+        Field::Domains => "domains",
+        Field::Until => "until",
     }
 }
 

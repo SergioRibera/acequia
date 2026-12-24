@@ -538,6 +538,9 @@ fn each_text(change: &mut Change, visit: &mut dyn FnMut(&mut String)) {
             changes.url.as_mut().map(&mut *visit);
         }
         Change::AnalyticsSettings(settings) => visit(&mut settings.purpose),
+        Change::DnsRuleCreate(rule) | Change::DnsRuleUpdate { rule, .. } => {
+            visit(&mut rule.name);
+        }
         Change::DnsListCreate(list) | Change::DnsListUpdate { list, .. } => {
             visit(&mut list.name);
             visit(&mut list.reason);
@@ -551,6 +554,8 @@ fn each_text(change: &mut Change, visit: &mut dyn FnMut(&mut String)) {
         | Change::DnsAllowedDomains { .. }
         | Change::DnsListDelete { .. }
         | Change::DnsGroupLists { .. }
+        | Change::DnsRuleDelete { .. }
+        | Change::DnsRuleEnable { .. }
         | Change::ExitNodeApprove { .. }
         | Change::ShareCreate(_)
         | Change::ShareUpdate { .. }

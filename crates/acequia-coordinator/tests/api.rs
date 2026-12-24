@@ -1048,6 +1048,44 @@ fn routes(ids: &Ids) -> Vec<(&'static str, String, Option<Value>, Scope)> {
             })),
             Scope::DnsWrite,
         ),
+        (
+            "GET",
+            "/api/v1/dns/lists".to_owned(),
+            None,
+            Scope::RulesRead,
+        ),
+        (
+            "GET",
+            "/api/v1/dns/rules".to_owned(),
+            None,
+            Scope::RulesRead,
+        ),
+        (
+            "GET",
+            format!(
+                "/api/v1/dns/explain?user={}&domain=social.example",
+                ids.user
+            ),
+            None,
+            Scope::RulesRead,
+        ),
+        (
+            "POST",
+            "/api/v1/changes".to_owned(),
+            Some(json!({
+                "change": { "kind": "dns_rule_create", "rule": {
+                    "name": "Working hours",
+                    "effect": "block",
+                    "who": { "groups": [ids.group] },
+                    "except": { "users": [ids.user] },
+                    "domains": ["social.example"],
+                    "hours": "mon-fri 09:00-18:00 Europe/Madrid",
+                    "until": "2100-01-01T00:00:00Z",
+                } },
+                "base_version": 1_000,
+            })),
+            Scope::DnsWrite,
+        ),
         ("GET", "/api/v1/activity".to_owned(), None, Scope::AuditRead),
         ("GET", "/api/v1/audit".to_owned(), None, Scope::AuditRead),
     ]

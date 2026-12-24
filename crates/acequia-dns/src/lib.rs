@@ -86,8 +86,8 @@ pub use cache::CacheConfig;
 #[cfg(feature = "fetch")]
 pub use fetch::{Destinations, FetchConfig, FetchError, Fetcher, Loaded, UrlOrigin};
 pub use filter::{
-    BlockResponse, DEFAULT_BLOCKED_TTL, DOH_ENDPOINTS, FIREFOX_CANARY, Filter, FilterBuilder,
-    InvalidRuleName,
+    BlockResponse, Considered, DEFAULT_BLOCKED_TTL, DOH_ENDPOINTS, FIREFOX_CANARY, Filter,
+    FilterBuilder, FilterRule, InvalidRuleName, TIMED_TTL,
 };
 pub use forward::{ForwardConfig, Upstreams};
 pub use history::{BlockEvent, BlockHistory, BlockSink, BlockSinks, BlockedName, HistoryLimits};

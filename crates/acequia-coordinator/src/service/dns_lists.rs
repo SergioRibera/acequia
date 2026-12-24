@@ -205,14 +205,14 @@ impl<C: Clock> Coordinator<C> {
                     .find(|list| list.id == id)
                     .ok_or(AdminError::NotFound)?;
                 if tx
-                    .group_blocklists(self.org)
+                    .dns_rules(self.org)
                     .await?
                     .iter()
-                    .any(|assignment| assignment.url == old.url)
+                    .any(|row| row.rule.lists.contains(&id))
                 {
                     return Err(invalid(
                         Field::Request,
-                        "take the list away from the groups that use it first",
+                        "take the list out of the rules that use it first",
                     ));
                 }
                 let spec = spec_of(old);
@@ -290,7 +290,7 @@ impl<C: Clock> Coordinator<C> {
             summary,
             Effect::DnsGroupLists {
                 group,
-                lists: chosen,
+                lists: filter.lists.clone(),
                 block_doh: filter.block_doh,
             },
             version,
@@ -404,10 +404,7 @@ impl<C: Clock> Coordinator<C> {
             Change::DnsListUpdate { id, list: after },
             subject(id),
             summary,
-            Effect::DnsList {
-                before: old.map(|old| old.url.clone()),
-                list: Box::new(row),
-            },
+            Effect::DnsList(Box::new(row)),
             version,
         );
         prepared.set_inverse(inverse);
@@ -441,7 +438,11 @@ impl<C: Clock> Coordinator<C> {
     }
 
     /// A complete content.
-    async fn read_content(&self, tx: &mut Tx, blake3: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
+    pub(super) async fn read_content(
+        &self,
+        tx: &mut Tx,
+        blake3: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, Error> {
         let Some(row) = tx.list_content(self.org, blake3).await? else {
             return Ok(None);
         };
@@ -453,46 +454,6 @@ impl<C: Clock> Coordinator<C> {
             content.extend_from_slice(&data);
         }
         Ok((*blake3::hash(&content).as_bytes() == *blake3).then_some(content))
-    }
-
-    /// Writes a list and makes its groups follow it.
-    pub(super) async fn write_dns_list(
-        &self,
-        tx: &mut Tx,
-        before: Option<&str>,
-        list: &DnsListRow,
-    ) -> Result<(), Error> {
-        tx.upsert_dns_list(list).await?;
-        if let Some(before) = before {
-            tx.follow_dns_list(before, list).await?;
-        }
-        Ok(())
-    }
-
-    /// Replaces what a group filters with.
-    pub(super) async fn write_group_lists(
-        &self,
-        tx: &mut Tx,
-        group: GroupId,
-        lists: &[DnsListRow],
-        block_doh: bool,
-    ) -> Result<(), Error> {
-        tx.set_group_dns_profile(group, None).await?;
-        for assignment in tx.group_blocklists(self.org).await? {
-            if assignment.group == group && !lists.iter().any(|list| list.url == assignment.url) {
-                tx.delete_group_blocklist(group, &assignment.url).await?;
-            }
-        }
-        for list in lists {
-            tx.upsert_group_blocklist(group, &list.url, list.format)
-                .await?;
-            if let Some(pin) = &list.pin {
-                tx.pin_group_blocklist(group, &list.url, &pin.blake3, pin.pinned_at)
-                    .await?;
-            }
-        }
-        tx.set_doh_blocked(group, block_doh).await?;
-        Ok(())
     }
 
     /// Stores one part of a file to import; the last one to arrive checks

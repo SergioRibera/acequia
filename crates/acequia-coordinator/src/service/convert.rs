@@ -6,13 +6,12 @@
 use acequia_core::control::admin::{
     self as wire, EntityRef, Field, ImpactWarning, Problem, RuleKey, RuleSpec, ScheduleSpec,
 };
+use acequia_core::schedule::{Schedule, ScheduleError};
 use acequia_core::{PostureCheck, PostureValue, RuleId};
 use acequia_policy::rules::{
     self, Effect, PortRule, Rule, RuleError, Selector, ShareId, Target, Warning,
 };
-use acequia_policy::{
-    Compliance, Entity, Explanation, Finding, Impact, Schedule, TimeOfDay, Weekday, WeekdaySet,
-};
+use acequia_policy::{Compliance, Entity, Explanation, Finding, Impact};
 
 /// The policy's id of a rule.
 pub(super) const fn rule_id(id: RuleId) -> rules::RuleId {
@@ -103,7 +102,7 @@ pub(super) const fn wire_target(target: Target) -> wire::Target {
     }
 }
 
-fn selector(selector: &wire::Selector) -> Selector {
+pub(super) fn selector(selector: &wire::Selector) -> Selector {
     Selector {
         any_of: selector.any_of.iter().copied().map(target).collect(),
         except: selector.except.iter().copied().map(target).collect(),
@@ -133,44 +132,15 @@ const fn wire_port(rule: PortRule) -> wire::PortRule {
     }
 }
 
-fn schedule(spec: &ScheduleSpec) -> Result<Schedule, Problem> {
-    let problem = |message: &str| Problem {
+pub(super) fn schedule(spec: &ScheduleSpec) -> Result<Schedule, Problem> {
+    Schedule::try_from(spec).map_err(|error| Problem {
         field: Field::Schedule,
-        message: message.to_owned(),
-    };
-    let days: WeekdaySet = Weekday::ALL
-        .into_iter()
-        .enumerate()
-        .filter(|(bit, _)| spec.days & (1 << bit) != 0)
-        .map(|(_, day)| day)
-        .collect();
-    let time = |minutes: u16| {
-        u8::try_from(minutes / 60)
-            .ok()
-            .zip(u8::try_from(minutes % 60).ok())
-            .and_then(|pair| TimeOfDay::try_from(pair).ok())
-            .ok_or_else(|| problem("times go from 00:00 to 23:59"))
-    };
-    let (from, to) = (time(spec.from)?, time(spec.to)?);
-    let zone = spec
-        .zone
-        .parse()
-        .map_err(|_| problem("unknown time zone"))?;
-    Schedule::new(days, from, to, zone).map_err(|error| problem(error.reason()))
-}
-
-fn wire_schedule(schedule: &Schedule) -> ScheduleSpec {
-    let days = Weekday::ALL
-        .into_iter()
-        .enumerate()
-        .filter(|(_, day)| schedule.days().contains(*day))
-        .fold(0u8, |bits, (bit, _)| bits | (1 << bit));
-    ScheduleSpec {
-        days,
-        from: schedule.from().minutes(),
-        to: schedule.to().minutes(),
-        zone: schedule.zone().name().to_owned(),
-    }
+        message: match error {
+            ScheduleError::Malformed => "times go from 00:00 to 23:59",
+            other => other.reason(),
+        }
+        .to_owned(),
+    })
 }
 
 /// The policy form of a rule; schedule problems found while converting.
@@ -205,7 +175,7 @@ pub(super) fn wire_rule(rule: &Rule) -> RuleSpec {
         who: wire_selector(&rule.who),
         reaches: wire_selector(&rule.reaches),
         ports: rule.ports.iter().copied().map(wire_port).collect(),
-        schedule: rule.schedule.as_ref().map(wire_schedule),
+        schedule: rule.schedule.as_ref().map(Schedule::to_spec),
         requires: rule.requires.iter().copied().map(wire_check).collect(),
     }
 }

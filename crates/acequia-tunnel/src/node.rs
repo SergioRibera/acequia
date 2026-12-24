@@ -663,6 +663,7 @@ impl TunnelNode {
                 .page(&query)
                 .map(|page| Reply::DnsHistory(Box::new(page))),
             Request::DnsLists => Ok(Reply::DnsLists(self.shared.dns_lists())),
+            Request::DnsRules => Ok(Reply::DnsRules(self.shared.dns_rules())),
             Request::ClearDnsHistory => {
                 self.shared.dns_history().clear();
                 Ok(Reply::Done)

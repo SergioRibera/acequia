@@ -1,4 +1,4 @@
-//! The change log: which devices, users, groups, blocklist assignments and
+//! The change log: which devices, users, groups, DNS rules and
 //! policies each revision changed.
 //!
 //! Writes record what they change on the transaction ([`Tx::record`]); the
@@ -11,15 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acequia_core::{DeviceId, GroupId, Id, IdKind, OrgId, UserId};
+use acequia_core::{DeviceId, DnsRuleId, GroupId, Id, IdKind, OrgId, UserId};
 use sqlx::AssertSqlSafe;
 
-use super::blocklists::blocklist_from_row;
 use super::devices::{device_columns, device_from_row};
 use super::groups::group_from_row;
 use super::users::user_from_row;
 use super::{RowExt as _, StoreError, Tx, local_blob, org_blob};
-use crate::model::{Device, Group, GroupBlocklist, User};
+use crate::model::{Device, Group, User};
 
 /// Change records written per statement, as `($1, $2, $n, $n+1)` rows.
 const INSERT_CHUNK: usize = 1000;
@@ -34,8 +33,8 @@ pub(crate) enum Changed {
     User(UserId),
     /// A group was created or deleted, or its parents changed.
     Group(GroupId),
-    /// The blocklist assignments or pins of a group changed.
-    Blocklist(GroupId),
+    /// A DNS rule, or a list it names, changed.
+    DnsRule(DnsRuleId),
     /// A new policy version was saved.
     Policy,
 }
@@ -46,7 +45,8 @@ impl Changed {
             Self::Device(_) => "device",
             Self::User(_) => "user",
             Self::Group(_) => "group",
-            Self::Blocklist(_) => "blocklist",
+            // The name the log's schema has for changes of DNS filtering.
+            Self::DnsRule(_) => "blocklist",
             Self::Policy => "policy",
         }
     }
@@ -55,7 +55,8 @@ impl Changed {
         match self {
             Self::Device(id) => local_blob(id),
             Self::User(id) => local_blob(id),
-            Self::Group(id) | Self::Blocklist(id) => local_blob(id),
+            Self::Group(id) => local_blob(id),
+            Self::DnsRule(id) => local_blob(id),
             Self::Policy => Vec::new(),
         }
     }
@@ -70,7 +71,7 @@ impl Changed {
             "device" => local(org, id).map(Self::Device),
             "user" => local(org, id).map(Self::User),
             "group" => local(org, id).map(Self::Group),
-            "blocklist" => local(org, id).map(Self::Blocklist),
+            "blocklist" => local(org, id).map(Self::DnsRule),
             "policy" => Ok(Self::Policy),
             other => Err(StoreError::corrupt("change kind", other)),
         }
@@ -282,30 +283,6 @@ impl Tx {
                 Ok(group)
             })
             .collect()
-    }
-
-    /// Current blocklist assignments of the groups whose assignments changed
-    /// in `span`.
-    pub(crate) async fn changed_blocklists(
-        &mut self,
-        span: Span,
-    ) -> Result<Vec<GroupBlocklist>, StoreError> {
-        let (after, through) = span.bounds()?;
-        let ids = changed_ids("blocklist");
-        let org = span.org;
-        sqlx::query(AssertSqlSafe(format!(
-            "SELECT group_id, url, format, blake3, pinned_at, checked_at FROM group_blocklists \
-             WHERE org = $1 AND group_id IN ({ids})"
-        )))
-        .bind(org_blob(org))
-        .bind(after)
-        .bind(through)
-        .fetch_all(&mut *self.inner)
-        .await
-        .map_err(StoreError::query("read changed blocklists"))?
-        .iter()
-        .map(|row| blocklist_from_row(org, row))
-        .collect()
     }
 
     /// Drops the change records up to `through` and marks the log complete

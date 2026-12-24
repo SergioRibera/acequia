@@ -81,6 +81,26 @@ pub struct DnsListInfo {
     pub requests: bool,
 }
 
+/// A DNS rule in force on the device
+/// ([`Request::DnsRules`](crate::Request::DnsRules)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsRuleInfo {
+    /// What blocked names carry as [`DnsBlockSource::List`]'s `origin` when
+    /// a name of the rule blocks; may be empty.
+    pub label: String,
+    /// Lets names through instead of blocking them.
+    pub allows: bool,
+    /// For this person or device, not for a group or everyone.
+    pub personal: bool,
+    /// The lists it names, by name ([`DnsListInfo::name`]).
+    pub lists: Vec<String>,
+    /// Its own names.
+    pub names: Vec<String>,
+    /// When it stops, for the day or for good (Unix seconds of this
+    /// device's clock).
+    pub until: Option<i64>,
+}
+
 /// A name blocked by a list that tells people when it does
 /// ([`Event::NameBlocked`](crate::Event::NameBlocked)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
