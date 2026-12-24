@@ -5,7 +5,7 @@ members  = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version      = "0.1.0"
+version      = "0.1.1"
 edition      = "2024"
 # The minimum of every crate, the root package included: `if let` guards need
 # 1.95, the dependencies up to 1.94 (sqlx).
@@ -136,7 +136,7 @@ allow_attributes_without_reason = "deny"
 
 [package]
 name    = "acequia"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # wincode (the istmo wire codec) needs 1.89.
 rust-version.workspace = true

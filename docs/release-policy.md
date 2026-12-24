@@ -89,7 +89,8 @@ days as the limit.
 3. Move the *Unreleased* section of [CHANGELOG.md](../CHANGELOG.md) under
    the new version and date. Breaking changes and migrations that need
    every replica stopped go first.
-4. Set `version` in `Cargo.toml`, update `Cargo.lock`, commit
+4. Set `version` in `Cargo.toml` and add one to `build` in `istmo.toml`
+   (Android's version code), update `Cargo.lock` and `fuzz/Cargo.lock`, commit
    (`chore: release vX.Y.Z`).
 5. Optionally write `release-notes/vX.Y.Z.md`; it replaces the generated
    notes.

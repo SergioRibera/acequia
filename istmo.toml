@@ -6,7 +6,7 @@
 [app]
 id   = "rs.sergioribera.acequia"            # applicationId + PRODUCT_BUNDLE_IDENTIFIER
 name = "Acequia"         # launcher label / CFBundleDisplayName
-# build   = 1                     # versionCode / CFBundleVersion
+build = 2                         # versionCode / CFBundleVersion: one more per release
 # version = "0.1.0"               # default: Cargo.toml `package.version`
 
 # Kotlin package of the generated code for the app's own and the
