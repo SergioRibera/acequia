@@ -17,12 +17,12 @@ topic you are about to change.
 | [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 21 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 20 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 26 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 27 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 10 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 11 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 21 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 8 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -200,6 +200,7 @@ In each table, oldest first.
 | 2026-12-22 | [Devices on different replicas relay to each other](data-plane.md#12-22-devices-on-different-replicas-relay) |
 | 2026-12-23 | [The relay joins a dial after 250 ms, and a dead path is noticed in seconds](data-plane.md#12-23-the-relay-joins-a-dial-after-250-ms) |
 | 2026-12-23 | [A full link queues on the device, one queue per connection](data-plane.md#12-23-a-full-link-queues-on-the-device) |
+| 2026-12-24 | [An introduction goes one way; the peer that connected in still asks for its own](data-plane.md#12-24-an-introduction-goes-one-way) |
 
 ### Exit nodes
 
@@ -289,6 +290,7 @@ In each table, oldest first.
 | 2026-12-23 | [The directory in the app (S01 to S12, G03), and asking (M12, M14)](app.md#12-23-the-directory-in-the-app) |
 | 2026-12-23 | [Screens of the block lists (L01 to L13)](app.md#12-23-screens-of-the-block-lists) |
 | 2026-12-23 | [DNS rules live in "Filtro DNS", not in "Reglas"; hours use the device's real time zone](app.md#12-23-dns-rules-in-the-app) |
+| 2026-12-24 | [A new owner is guided from Admin, and nothing of it is stored but hiding it](app.md#12-24-first-steps-of-an-owner) |
 
 ### Organization analytics
 

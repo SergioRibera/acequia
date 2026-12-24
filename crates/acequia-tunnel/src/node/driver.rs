@@ -1151,6 +1151,9 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 return;
             }
             Event::PeerEndpoints(update) => {
+                if let Some(tunnel) = &self.tunnel {
+                    tunnel.engine.peer_moved(update.peer);
+                }
                 self.peer_endpoints(&update).await;
                 return;
             }
@@ -1425,8 +1428,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         };
         let io = Arc::clone(&tunnel.io);
         self.mesh.follow_allowed(&self.data_plane, &io, changes);
-        self.admit_connected_in(self.mesh.connected_in(changes))
-            .await;
+        self.admit_connected_in(self.mesh.connected_in(changes));
         self.apply_upstreams();
     }
 
@@ -1511,7 +1513,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         self.mesh.forget_allowed();
         self.mesh.sync_allowed(&self.data_plane, &io);
         self.offer_relay();
-        self.admit_connected_in(self.mesh.all_connected_in()).await;
+        self.admit_connected_in(self.mesh.all_connected_in());
         let backend = self.host.name().to_owned();
         self.shared
             .update(|core| core.dns.system = SystemDns::Configured { backend });
@@ -1756,14 +1758,12 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         }
     }
 
-    async fn admit_connected_in(&self, peers: Vec<DeviceId>) {
+    fn admit_connected_in(&self, peers: Vec<DeviceId>) {
         let Some(tunnel) = &self.tunnel else {
             return;
         };
         for peer in peers {
-            if let Err(error) = tunnel.engine.admitted(&*tunnel.io, peer).await {
-                tracing::debug!(%error, "held packets not sent");
-            }
+            tunnel.engine.admitted(peer);
         }
     }
 
@@ -1899,7 +1899,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             })
             .await;
         }
-        self.admit_connected_in(vec![peer]).await;
+        self.admit_connected_in(vec![peer]);
     }
 
     async fn touch(&self) {

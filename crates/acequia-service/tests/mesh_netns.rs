@@ -546,3 +546,68 @@ async fn a_relayed_session_moves_to_the_lan() {
     beta.kill();
     control.stop().await;
 }
+
+/// Both devices may open connections to the other. Whoever talks first,
+/// the other gets in too; and a device that restarted, which forgot who had
+/// connected to it, is reached again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs CAP_NET_ADMIN: run with `just test-netns`"]
+async fn each_side_opens_connections_whoever_talked_first() {
+    let dir = tempfile::tempdir().unwrap();
+    run("ip", &["link", "set", "lo", "up"]);
+    run(
+        "ip",
+        &["addr", "replace", &format!("{COORDINATOR}/32"), "dev", "lo"],
+    );
+    std::fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    let control = Control::start(dir.path()).await;
+    let alpha = Node::start("alpha", 1, &control);
+    let mut beta = Node::start("beta", 2, &control);
+    let me_alpha = alpha.login(&control).await;
+    let me_beta = beta.login(&control).await;
+    control
+        .admin
+        .set_policy(&format!(
+            "{}\n{}",
+            permit(me_alpha.id, me_beta.id, ""),
+            permit(me_beta.id, me_alpha.id, "")
+        ))
+        .await
+        .unwrap();
+    let address = async |node: &Node, of| {
+        let peers = node
+            .peers_until("the other device online", |peers| {
+                peers.iter().any(|peer| peer.id == of && peer.online)
+            })
+            .await;
+        IpAddr::V6(peers.into_iter().find(|peer| peer.id == of).unwrap().ipv6)
+    };
+    let beta_v6 = address(&alpha, me_beta.id).await;
+    let alpha_v6 = address(&beta, me_alpha.id).await;
+
+    assert!(alpha.ping(beta_v6).await, "{}", alpha.logs());
+    assert!(
+        beta.ping(alpha_v6).await,
+        "beta answered alpha first\n--- alpha\n{}\n--- beta\n{}",
+        alpha.logs(),
+        beta.logs()
+    );
+    assert!(alpha.ping(beta_v6).await, "{}", alpha.logs());
+
+    beta.crash();
+    beta.restart();
+    let deadline = Instant::now() + PATIENCE;
+    while !alpha.ping(beta_v6).await {
+        assert!(
+            Instant::now() < deadline,
+            "beta restarted and never let alpha in\n--- alpha\n{}\n--- beta\n{}",
+            alpha.logs(),
+            beta.logs()
+        );
+    }
+    assert!(beta.ping(alpha_v6).await, "{}", beta.logs());
+
+    alpha.kill();
+    beta.kill();
+    control.stop().await;
+}

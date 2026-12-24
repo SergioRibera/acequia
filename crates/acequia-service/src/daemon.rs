@@ -1489,6 +1489,9 @@ impl<D: DataPlane> Node<D> {
                 return;
             }
             Event::PeerEndpoints(update) => {
+                if let Some(tunnel) = &self.tunnel {
+                    tunnel.engine().peer_moved(update.peer);
+                }
                 self.peer_endpoints(&update);
                 // The exit node in use may have come or gone.
                 if self.net.exit_node.is_some() {
@@ -1974,8 +1977,7 @@ impl<D: DataPlane> Node<D> {
             self.mesh
                 .follow_allowed(&self.data_plane, tunnel.io(), changes);
         }
-        self.admit_connected_in(self.mesh.connected_in(changes))
-            .await;
+        self.admit_connected_in(self.mesh.connected_in(changes));
     }
 
     /// Runs the socket hook again on the live sockets of the session and
@@ -2001,14 +2003,12 @@ impl<D: DataPlane> Node<D> {
     }
 
     /// Lets replies to devices that connected in go without a connect.
-    async fn admit_connected_in(&self, peers: Vec<DeviceId>) {
+    fn admit_connected_in(&self, peers: Vec<DeviceId>) {
         let Some(tunnel) = &self.tunnel else {
             return;
         };
         for peer in peers {
-            if let Err(error) = tunnel.engine().admitted(&**tunnel.io(), peer).await {
-                tracing::debug!(error = %error_chain(&error), "held packets not sent");
-            }
+            tunnel.engine().admitted(peer);
         }
     }
 
@@ -2120,7 +2120,7 @@ impl<D: DataPlane> Node<D> {
                 self.mesh.forget_allowed();
                 self.sync_allowed();
                 self.offer_relay();
-                self.admit_connected_in(self.mesh.all_connected_in()).await;
+                self.admit_connected_in(self.mesh.all_connected_in());
                 self.shared.update(|core| {
                     core.tunnel = TunnelState::Up { interface };
                     core.dns.stub = stub;

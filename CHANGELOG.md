@@ -10,8 +10,19 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Added
+
+- First steps for the owner of a new organization, at the top of Admin: link
+  the account, create the first rule, add another device. Each step is marked
+  when it is done, and the guide goes with the last one or when hidden.
+
 ### Fixed
 
+- Two devices that may open connections to each other both can, whoever talked
+  first. Before, once one had connected, everything the other opened towards it
+  was dropped. The same happened to a device that connected before its peer
+  restarted, or after half an hour without traffic. Devices need this version;
+  coordinators do not.
 - The app installed with Nix starts with the session: its autostart entry
   named the program without the libraries it needs.
 - Adding people to a group works, from the group and from the person: both

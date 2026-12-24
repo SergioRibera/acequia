@@ -819,7 +819,7 @@ impl<D: DataPlane> Node<D> {
         self.mesh.forget_allowed();
         self.sync_allowed();
         self.offer_relay();
-        self.admit_connected_in(self.mesh.all_connected_in()).await;
+        self.admit_connected_in(self.mesh.all_connected_in());
         self.report_endpoints().await;
     }
 

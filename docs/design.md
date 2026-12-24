@@ -108,6 +108,12 @@ sides to send at the same time, so the coordinator mediates every new pair:
    `ConnectResult { Delivered | Offline | Denied }` and B's endpoints. Relayed
    paths start at the same time, as today.
 
+An introduction goes one way: B holding A's rules says nothing about what A
+admits from B. B's replies to A leave at once; the first packet with which B
+opens something towards A asks for an introduction of its own. A node asks
+again when the peer may have forgotten it: the coordinator reported it gone,
+back or elsewhere, or the pair was idle for 20 minutes.
+
 Cost: one control round trip on the first packet of a new pair, which hole
 punching pays anyway. Nothing about inbound peers is in any netmap or in the
 coordinator's view cache.

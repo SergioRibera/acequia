@@ -373,13 +373,18 @@ impl Engine {
     }
 
     /// `peer` connected to the node: replies go without an introduction.
-    ///
-    /// # Errors
-    ///
-    /// [`EngineError::DataPlane`] when sending failed as a whole.
-    pub async fn admitted<P: PacketIo>(&self, io: &P, peer: DeviceId) -> Result<(), EngineError> {
-        let released = self.gate().map(|mut gate| gate.admitted(peer));
-        self.release(io, released).await
+    pub fn admitted(&self, peer: DeviceId) {
+        if let Some(mut gate) = self.gate() {
+            gate.admitted(peer);
+        }
+    }
+
+    /// The coordinator reported `peer` gone, back or at other endpoints: it
+    /// may have forgotten the node, which asks to be introduced again.
+    pub fn peer_moved(&self, peer: DeviceId) {
+        if let Some(mut gate) = self.gate() {
+            gate.peer_moved(peer);
+        }
     }
 
     /// The lookup of `addr` ended. When `found`, the engine already holds
@@ -597,7 +602,10 @@ impl Engine {
             }
         };
         if gated && let Some(mut gate) = self.gate() {
-            match gate.toward_peer(peer, frame, now) {
+            let opens = frame
+                .get(offset..)
+                .is_some_and(|packet| accounting::opens_flow(&header, packet));
+            match gate.toward_peer(peer, opens, frame, now) {
                 Decision::Send => {}
                 decision => return self.gated(decision),
             }
@@ -788,7 +796,7 @@ impl Engine {
             } else if last_touched != Some(peer)
                 && let Some(gate) = gate.as_mut()
             {
-                gate.touch(peer);
+                gate.touch(peer, now);
                 last_touched = Some(peer);
             }
             admitted

@@ -165,7 +165,7 @@ impl<D: DataPlane> Node<D> {
                 endpoints: incoming.peer.endpoints,
             });
         }
-        self.admit_connected_in(vec![peer]).await;
+        self.admit_connected_in(vec![peer]);
     }
 
     /// Reports the pairs that carried traffic, so they are not forgotten
