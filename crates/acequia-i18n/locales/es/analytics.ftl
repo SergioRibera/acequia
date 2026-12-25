@@ -26,7 +26,7 @@ analytics-level-counts-short = Recuentos
 analytics-level-domains-short = Y dominios
 analytics-level-off-hint = Los dispositivos no envían nada.
 analytics-level-counts-hint = Cada hora: cuántas consultas hubo y cuántas bloqueó cada lista. Sin nombres de dominios.
-analytics-level-domains-hint = Además, los dominios que bloquearon las listas, solo si al menos 3 personas los bloquearon. Empieza un día después de avisar a los miembros.
+analytics-level-domains-hint = Además, los dominios que bloquearon las listas, solo si los bloquearon suficientes personas. Empieza un día después de avisar a los miembros.
 
 analytics-coverage = { $reporting } de { $expected } dispositivos informaron; { $dropped ->
     [0] no falta ninguna hora
@@ -54,6 +54,9 @@ analytics-off-body-other = Pídelo a quien sea propietario de la organización.
 analytics-turn-on = Activar
 analytics-no-data-title = Aún no hay datos
 analytics-no-data-body = Los dispositivos informan cada hora.
+analytics-starts-body = Los miembros se enteran antes de que se recoja nada. A partir de entonces, los dispositivos informan cada hora.
+analytics-few-title = Faltan personas para mostrar esto
+analytics-few-body = Hay datos, pero de menos de { $k } personas. Un propietario puede bajar el mínimo en Ajustes de analítica.
 analytics-no-devices-title = Ningún dispositivo informó en este rango
 analytics-no-devices-body = Prueba con un rango más largo.
 
@@ -100,7 +103,10 @@ analytics-per-device = Datos por dispositivo
 analytics-retention = Conservar
 analytics-retention-hint = Días, de 7 a 400. Los datos por dispositivo y los dominios, como mucho 90.
 analytics-k = Personas mínimas por dato
-analytics-k-hint = De 3 a 50. Un grupo, una lista o un dominio con menos personas no se muestra.
+analytics-k-hint = De 1 a 50. Un grupo, una lista o un dominio con menos personas no se muestra; los totales de la organización, siempre.
+analytics-few-warning-title = Las cifras señalarán a una persona
+analytics-few-warning-body = Con un mínimo menor que 3, quien lea la analítica puede saber qué hace una persona. Se avisa a los miembros. Pensado para redes de una sola persona o de un hogar.
+analytics-shows-few = Cifras de una o dos personas
 analytics-purpose = Para qué
 analytics-purpose-hint = Lo verán los miembros. Obligatorio para recoger algo; hasta 280 caracteres.
 analytics-monitoring-title = Esto es supervisar a personas

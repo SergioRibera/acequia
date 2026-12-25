@@ -208,7 +208,7 @@ identity, directory, inventory and stability datasets only; tokens need an
 | Call | Scope | Does |
 |---|---|---|
 | `GET /api/v1/analytics/datasets` | `analytics:read` | Datasets, their tier, dimensions and metrics, and whether this organization collects them |
-| `GET /api/v1/analytics/query?dataset=&from=&to=&granularity=&group_by=` | `analytics:read` (`analytics:content` for `dns.blocked_domains`) | Rows of one dataset; cells under the organization's k threshold are folded into `other` or dropped, and the answer says how many |
+| `GET /api/v1/analytics/query?dataset=&from=&to=&granularity=&group_by=` | `analytics:read` (`analytics:content` for `dns.blocked_domains`) | Rows of one dataset; the organization's total is always there; other cells under its k threshold are folded into `other` or dropped, and the answer says how many |
 | `GET /api/v1/analytics/settings` | `analytics:read` | What is collected, since when, retention, k and the purpose members see |
 | `GET /api/v1/analytics/coverage?from=&to=` | `analytics:read` | Devices expected and reporting, hours missing |
 | `GET /api/v1/analytics/exports?dataset=&from=&to=` | `analytics:export` | Closed UTC days ready to download |
@@ -217,7 +217,7 @@ identity, directory, inventory and stability datasets only; tokens need an
 
 Datasets: `dns.queries`, `dns.blocks_by_list`, `dns.allow_overrides`,
 `dns.blocked_domains` (only while the level is counts and domains, and
-only domains at least `max(3, k/2)` people blocked), `dns.device` (only
+only domains at least `max(3, k/2)` people blocked, `k` when it is under 3), `dns.device` (only
 with per-device data on) and `dns.filter_timeline`.
 
 With connectivity on: `connectivity.activity` (devices and people active

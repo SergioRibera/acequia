@@ -771,7 +771,8 @@ impl Analytics {
         let old_target = target_levels(before.as_ref());
         let new_target = target_levels(Some(&policy));
         let rose = old_target.below(new_target)
-            || (policy.per_device && !before.as_ref().is_some_and(|before| before.per_device));
+            || (policy.per_device && !before.as_ref().is_some_and(|before| before.per_device))
+            || (policy.shows_few() && !before.as_ref().is_some_and(AnalyticsPolicy::shows_few));
         // What applies until a rise takes effect: the policy in force now.
         let pending = inner
             .policy

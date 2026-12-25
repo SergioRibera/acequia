@@ -26,7 +26,7 @@ analytics-level-counts-short = Counts
 analytics-level-domains-short = And domains
 analytics-level-off-hint = Devices send nothing.
 analytics-level-counts-hint = Every hour: how many lookups there were and how many each list blocked. No domain names.
-analytics-level-domains-hint = Also the domains the lists blocked, only once at least 3 people blocked them. Starts a day after members are told.
+analytics-level-domains-hint = Also the domains the lists blocked, only once enough people blocked them. Starts a day after members are told.
 
 analytics-coverage = { $reporting } of { $expected } devices reported; { $dropped ->
     [0] no hours missing
@@ -54,6 +54,9 @@ analytics-off-body-other = Ask an owner of the organization.
 analytics-turn-on = Turn on
 analytics-no-data-title = No data yet
 analytics-no-data-body = Devices report every hour.
+analytics-starts-body = Members hear of it before anything is collected. From then on, devices report every hour.
+analytics-few-title = Too few people to show this
+analytics-few-body = There is data, but from fewer than { $k } people. An owner can lower the minimum in Analytics settings.
 analytics-no-devices-title = No device reported in this range
 analytics-no-devices-body = Try a longer range.
 
@@ -100,7 +103,10 @@ analytics-per-device = Per-device data
 analytics-retention = Keep
 analytics-retention-hint = Days, 7 to 400. Per-device data and domains, 90 at most.
 analytics-k = Minimum people per figure
-analytics-k-hint = 3 to 50. A group, list or domain with fewer people is not shown.
+analytics-k-hint = 1 to 50. A group, list or domain with fewer people is not shown; the organization's totals always are.
+analytics-few-warning-title = Figures will point at one person
+analytics-few-warning-body = With a minimum under 3, whoever reads analytics can tell what one person does. Members are told. Meant for networks of one person or a household.
+analytics-shows-few = Figures of one or two people
 analytics-purpose = Purpose
 analytics-purpose-hint = Members will see it. Required to collect anything; up to 280 characters.
 analytics-monitoring-title = This is monitoring people

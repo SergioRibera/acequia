@@ -122,7 +122,7 @@ availability, policy coverage) need no setting.
 | `per_device` | Off · On (applies to every domain on) | Off | every tier B dataset |
 
 Other organization settings: `retention_days` (7 to 400, default 90; tier B
-and C capped at 90), `k` (3 to 50, default 5), `purpose` (required text,
+and C capped at 90), `k` (1 to 50, default 5), `purpose` (required text,
 at most 280 characters, shown to members, before any node-reported domain
 can be turned on), `domains_delay_hours` (24, see §4.3).
 
@@ -329,14 +329,17 @@ for tier B.
 - Suppressed cells fold into one "Otros (menos de k personas)" cell per
   dimension, whose value is returned only if it, too, reaches `k`.
 - Tier C domains (DNS-4) also need at least `k_domain = max(3, k / 2)`
-  distinct owners at organization level before a domain name is returned at
+  (`k` itself when it is under 3) distinct owners at organization level before a domain name is returned at
   all. A single device can therefore never make a domain name appear, which
   also bounds what a malicious device can inject (§4.7).
 - Tier B datasets are per device by definition and not subject to `k`; they
   exist only while `per_device` is on.
-- The organization total is returned only when the organization has at least
-  `k` owners with reporting devices; smaller organizations see counts but no
-  group breakdowns.
+- The organization's total, split by nothing but time, is always returned:
+  small organizations see counts but no breakdown by group, list or name.
+- An owner may lower `k` to 1 or 2, meant for a network of one person or a
+  household: every breakdown is then shown. It counts as collecting more: a
+  second owner approves it where there is one, and members are told, in the
+  notice and in the network's privacy screen.
 - **Two groups a few people apart are not both shown.** Subtracting one
   from the other would give the figures of those few. When a group differs
   by one to `k - 1` people from another that is shown, or from the whole

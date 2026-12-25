@@ -33,7 +33,7 @@ use acequia_core::control::admin::{AnalyticsSettingsSpec, SENSITIVE_RETENTION_MA
 use acequia_core::control::analytics::{
     AnalyticsPolicy, DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY,
     DOMAIN_TRAFFIC, DnsLevel, DomainLevel, HourStamp, READERS_AUDITORS, READERS_NETWORK_ADMINS,
-    READERS_OWNERS,
+    READERS_OWNERS, SHOWS_FEW,
 };
 use acequia_core::{BlocklistFormat, OrgSigningKey, UserId};
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions};
@@ -412,6 +412,13 @@ pub(crate) fn policy_of(settings: Option<&AnalyticsSettingsRow>) -> AnalyticsPol
                 domains.push(DomainLevel { code, level, from });
             }
         }
+    }
+    if spec.shows_few() && domains.iter().any(|domain| domain.level > 0) {
+        domains.push(DomainLevel {
+            code: SHOWS_FEW,
+            level: 1,
+            from: 0,
+        });
     }
     AnalyticsPolicy {
         version: settings.map_or(0, |row| row.version),

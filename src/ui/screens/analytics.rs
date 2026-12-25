@@ -43,6 +43,7 @@ use crate::ui::shell::use_platform;
 use crate::ui::store::Loader;
 use crate::ui::store::{Store, run, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
+use acequia_core::control::admin::{K_FEW, K_RANGE};
 
 /// Series a chart shows apart; the rest fold into "Otros".
 const SHOWN: usize = 4;
@@ -336,14 +337,12 @@ impl Component for AnalyticsScreen {
                     );
                 }
                 match month.state.read().ready() {
-                    Some(result) if result.rows.is_empty() => out.push(
-                        EmptyState::new(
-                            IconName::Activity,
-                            t!("analytics-no-data-title"),
-                            t!("analytics-no-data-body"),
-                        )
-                        .into_element(),
-                    ),
+                    Some(result) if result.rows.is_empty() => out.push(nothing(
+                        result,
+                        view.spec.dns.counts().then_some(view.dns_from),
+                        now,
+                        IconName::Activity,
+                    )),
                     Some(result) => {
                         let blocked = crate::backend::series(result, "blocked");
                         let queries = crate::backend::series(result, "queries");
@@ -470,6 +469,34 @@ impl Component for AnalyticsScreen {
     }
 }
 
+/// Why `result` has nothing to show: collection starts later (`from`, Unix
+/// seconds), too few people are behind it, or nobody reported.
+fn nothing(result: &AnalyticsResult, from: Option<i64>, now: i64, icon: IconName) -> Element {
+    let state = if let Some(from) = from.filter(|from| *from > now) {
+        EmptyState::new(
+            icon,
+            t!(
+                "moment-starts",
+                moment = crate::backend::clock::Clock::device().moment(from)
+            ),
+            t!("analytics-starts-body"),
+        )
+    } else if result.suppressed > 0 {
+        EmptyState::new(
+            icon,
+            t!("analytics-few-title"),
+            t!("analytics-few-body", k = result.k),
+        )
+    } else {
+        EmptyState::new(
+            icon,
+            t!("analytics-no-data-title"),
+            t!("analytics-no-data-body"),
+        )
+    };
+    state.into_element()
+}
+
 /// "La analítica está desactivada", with "Activar" for owners.
 fn off_state(store: Store, is_owner: bool) -> Element {
     let state = EmptyState::new(
@@ -524,6 +551,7 @@ impl Component for DnsCharts {
         let backend = use_backend();
         let now = backend.analytics_now();
         let range = self.range;
+        let settings = use_load(|b| b.analytics_settings());
         let totals = use_load(move |b| {
             b.analytics_query(range.query(Dataset::DnsQueries, vec![Dimension::Time], now))
         });
@@ -546,6 +574,15 @@ impl Component for DnsCharts {
             p,
             move || totals.reload(),
             |t| {
+                let from = settings
+                    .state
+                    .read()
+                    .ready()
+                    .filter(|view| view.spec.dns.counts())
+                    .map(|view| view.dns_from);
+                if t.rows.is_empty() && (t.suppressed > 0 || from.is_some_and(|from| from > now)) {
+                    return vec![nothing(t, from, now, IconName::Activity)];
+                }
                 if t.rows.is_empty() {
                     return vec![
                         EmptyState::new(
@@ -624,6 +661,16 @@ impl Component for DnsCharts {
                 ]
             },
         );
+        if let Some(l) = lists.state.read().ready()
+            && l.rows.is_empty()
+            && l.suppressed > 0
+        {
+            out.push(chart_card(
+                p,
+                t!("analytics-blocked-by-list"),
+                vec![hint(t!("analytics-few-body", k = l.k), p).into_element()],
+            ));
+        }
         if let Some(l) = lists.state.read().ready() {
             let series = fold(&per_key(l, "blocked", Some(1)));
             if !series.is_empty() {
@@ -789,6 +836,7 @@ impl Component for AnalyticsDomainsScreen {
         let store = use_store();
         let backend = use_backend();
         let now = backend.analytics_now();
+        let settings = use_load(|b| b.analytics_settings());
         let domains = use_load(move |b| {
             b.analytics_query(AnalyticsRange::Month.query(
                 Dataset::DnsBlockedDomains,
@@ -823,6 +871,16 @@ impl Component for AnalyticsDomainsScreen {
                     .collect();
                 ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
                 ranked.truncate(TOP_DOMAINS);
+                let from = settings
+                    .state
+                    .read()
+                    .ready()
+                    .filter(|view| view.spec.dns.domains())
+                    .map(|view| view.dns_from);
+                if ranked.is_empty() && from.is_some_and(|from| from > now) {
+                    out.push(nothing(d, from, now, IconName::Globe));
+                    return out;
+                }
                 if ranked.is_empty() {
                     out.push(
                         EmptyState::new(
@@ -1124,6 +1182,21 @@ impl Component for AnalyticsSettingsScreen {
                         .into_element(),
                     );
                 }
+                let few = k
+                    .read()
+                    .trim()
+                    .parse::<u8>()
+                    .is_ok_and(|k| K_RANGE.contains(&k) && k < K_FEW);
+                if few {
+                    out.push(
+                        Banner::new(
+                            Tone::Warning,
+                            t!("analytics-few-warning-title"),
+                            t!("analytics-few-warning-body"),
+                        )
+                        .into_element(),
+                    );
+                }
                 out.push(section(t!("analytics-members-see"), p).into_element());
                 out.push(
                     card(p)
@@ -1144,6 +1217,9 @@ impl Component for AnalyticsSettingsScreen {
                             400,
                             p.ink_muted,
                         ))
+                        .maybe(few, |card| {
+                            card.child(text(t!("collected-shows-few"), 12., 400, p.ink_muted))
+                        })
                         .into_element(),
                 );
                 if chosen > view.spec.dns && chosen.domains() {
@@ -1506,6 +1582,13 @@ impl Component for AnalyticsPrivacyScreen {
                         vec![
                             NavRow::new(IconName::Laptop, t!("analytics-per-device"))
                                 .value(if policy.per_device {
+                                    t!("analytics-yes")
+                                } else {
+                                    t!("analytics-no")
+                                })
+                                .into_element(),
+                            NavRow::new(IconName::Users, t!("analytics-shows-few"))
+                                .value(if policy.shows_few() {
                                     t!("analytics-yes")
                                 } else {
                                     t!("analytics-no")

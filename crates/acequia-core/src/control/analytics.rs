@@ -25,6 +25,9 @@ pub const DOMAIN_POLICY: u16 = 4;
 pub const DOMAIN_EXIT: u16 = 5;
 /// Domain code of inventory and stability analytics (level 0 off, 1 on).
 pub const DOMAIN_INVENTORY: u16 = 6;
+/// Not a domain: level 1 says that figures of one or two people are shown,
+/// pushed only next to a domain that is collected.
+pub const SHOWS_FEW: u16 = 7;
 
 /// Hours one [`AnalyticsReport`] carries at most.
 pub const REPORT_HOURS_MAX: usize = 24;
@@ -276,7 +279,15 @@ impl AnalyticsPolicy {
     /// Whether anything is collected.
     #[must_use]
     pub fn collects(&self) -> bool {
-        self.domains.iter().any(|domain| domain.level > 0)
+        self.domains
+            .iter()
+            .any(|domain| domain.level > 0 && domain.code != SHOWS_FEW)
+    }
+
+    /// Whether figures of one or two people are shown.
+    #[must_use]
+    pub fn shows_few(&self) -> bool {
+        self.domain(SHOWS_FEW).is_some_and(|entry| entry.level > 0)
     }
 }
 

@@ -69,6 +69,7 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     owners_set_analytics_and_rises_need_a_second_owner,
+    one_person_sees_totals_and_lowers_the_minimum,
     reports_count_once_across_replicas_and_resends,
     levels_and_ranges_decide_what_is_stored,
     queries_keep_k_and_are_audited,
@@ -291,8 +292,7 @@ async fn owners_set_analytics_and_rises_need_a_second_owner(h: Harness) {
         olga.submit(&admin, no_purpose).await,
         Err(AdminError::Invalid(_))
     ));
-    let mut bad_k = spec(DnsLevel::Counts, 2);
-    bad_k.k = 2;
+    let bad_k = spec(DnsLevel::Counts, 0);
     assert!(matches!(
         olga.submit(&admin, bad_k).await,
         Err(AdminError::Invalid(_))
@@ -410,6 +410,67 @@ async fn owners_set_analytics_and_rises_need_a_second_owner(h: Harness) {
         other => panic!("{other:?}"),
     }
     let _ = olga.user;
+}
+
+/// A network of one person: the organization's totals are always shown,
+/// lists and names only once an owner lowers the minimum to one, which
+/// members are told.
+async fn one_person_sees_totals_and_lowers_the_minimum(h: Harness) {
+    let admin = replica(&h).await;
+    let olga = Person::new(&h, "olga", &[Role::Owner]).await;
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 5))
+        .await
+        .unwrap();
+    let device = h.device("laptop", "olga").await.id;
+    h.clock.advance(26 * 3_600);
+    let hour = HourStamp(now_hour(&h).0 - 1);
+    report(
+        &admin,
+        device,
+        vec![hour_report(hour, 50, 4, &["ads.example"])],
+    )
+    .await;
+
+    let totals = day_query(&h, Dataset::DnsQueries, &[Dimension::Time]);
+    let lists = day_query(&h, Dataset::DnsBlocksByList, &[Dimension::List]);
+    let names = day_query(&h, Dataset::DnsBlockedDomains, &[Dimension::Domain]);
+    let shown = olga.query(&admin, totals.clone()).await.unwrap();
+    assert_eq!(total(&shown, "queries"), 50);
+    assert_eq!(shown.suppressed, 0);
+    for query in [&lists, &names] {
+        let hidden = olga.query(&admin, query.clone()).await.unwrap();
+        assert_eq!(hidden.rows, [], "{query:?}");
+        assert_eq!(hidden.suppressed, 1);
+    }
+    let policies = admin.analytics_policies().unwrap();
+    let policy = || policies.borrow().clone().unwrap();
+    assert!(!policy().shows_few());
+
+    olga.submit(&admin, spec(DnsLevel::CountsAndDomains, 1))
+        .await
+        .unwrap();
+    assert!(policy().shows_few());
+    for query in [totals, lists, names] {
+        let shown = olga.query(&admin, query.clone()).await.unwrap();
+        assert_eq!(shown.rows.len(), 1, "{query:?}");
+    }
+
+    // With nothing collected there is nothing to tell of.
+    olga.submit(&admin, spec(DnsLevel::Off, 1)).await.unwrap();
+    assert!(!policy().shows_few());
+    assert!(!policy().collects());
+
+    // Under three it needs the other owner; three does not.
+    olga.submit(&admin, spec(DnsLevel::Off, 5)).await.unwrap();
+    Person::new(&h, "oscar", &[Role::Owner]).await;
+    assert!(matches!(
+        olga.submit(&admin, spec(DnsLevel::Off, 3)).await.unwrap(),
+        Submitted::Applied { .. }
+    ));
+    assert!(matches!(
+        olga.submit(&admin, spec(DnsLevel::Off, 2)).await.unwrap(),
+        Submitted::Requested { .. }
+    ));
 }
 
 async fn reports_count_once_across_replicas_and_resends(h: Harness) {

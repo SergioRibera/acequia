@@ -18,7 +18,10 @@ pub const RETENTION_DAYS: std::ops::RangeInclusive<u16> = 7..=400;
 /// Retention of per-device and content data at most, days.
 pub const SENSITIVE_RETENTION_MAX: u16 = 90;
 /// Smallest and largest `k`.
-pub const K_RANGE: std::ops::RangeInclusive<u8> = 3..=50;
+pub const K_RANGE: std::ops::RangeInclusive<u8> = 1..=50;
+/// Under this `k` a figure can point at one person: lowering it so far is a
+/// rise ([`AnalyticsSettingsSpec::raises`]).
+pub const K_FEW: u8 = 3;
 /// Default `k`.
 pub const K_DEFAULT: u8 = 5;
 /// Default retention, days.
@@ -64,18 +67,26 @@ impl Default for AnalyticsSettingsSpec {
 }
 
 impl AnalyticsSettingsSpec {
-    /// Whether `self` collects more than `before` in any respect (a level
-    /// or the per-device switch rises): such a change needs a second owner
-    /// and tells members.
+    /// Whether `self` tells more than `before` in any respect (a level or
+    /// the per-device switch rises, or `k` falls under [`K_FEW`]): such a
+    /// change needs a second owner and tells members.
     #[must_use]
     pub fn raises(&self, before: &Self) -> bool {
-        self.dns > before.dns || (self.per_device && !before.per_device)
+        self.dns > before.dns
+            || (self.per_device && !before.per_device)
+            || (self.shows_few() && self.k < before.k)
+    }
+
+    /// Whether figures of fewer than [`K_FEW`] people are shown.
+    #[must_use]
+    pub const fn shows_few(&self) -> bool {
+        self.k < K_FEW
     }
 
     /// The distinct people a blocked name needs before it is shown at all.
     #[must_use]
     pub fn k_domain(&self) -> u8 {
-        (self.k / 2).max(3)
+        (self.k / 2).max(K_FEW.min(self.k))
     }
 }
 

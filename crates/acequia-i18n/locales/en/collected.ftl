@@ -29,6 +29,7 @@ collected-detail-inventory = System and its major version, kind of device, proce
 collected-since = Since { $when }.
 collected-starts = Starts { $when }.
 collected-per-device = They are also kept per device.
+collected-shows-few = Figures of one or two people are shown.
 
 # What is sent (Q22): every value of the report.
 sent-col-value = Value

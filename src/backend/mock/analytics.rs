@@ -12,7 +12,7 @@ use crate::backend::types::{
 };
 use acequia_core::control::analytics::{
     DOMAIN_CONNECTIVITY, DOMAIN_DNS, DOMAIN_EXIT, DOMAIN_INVENTORY, DOMAIN_POLICY, DOMAIN_TRAFFIC,
-    DnsDomainsHour, DnsHour, DomainCount, DomainLevel, HourStamp, ListCount, Section,
+    DnsDomainsHour, DnsHour, DomainCount, DomainLevel, HourStamp, ListCount, SHOWS_FEW, Section,
 };
 
 /// The boards' "now": 22 de dic. de 2026, 10:00 UTC.
@@ -79,7 +79,7 @@ fn policy(
 ) -> AnalyticsPolicy {
     let entry = |code, level, from| DomainLevel { code, level, from };
     let (net, fleet) = (domains.spec, more.spec);
-    AnalyticsPolicy {
+    let mut policy = AnalyticsPolicy {
         version: view.version,
         domains: vec![
             entry(DOMAIN_DNS, view.spec.dns.code(), view.dns_from),
@@ -101,7 +101,11 @@ fn policy(
         retention_days: view.spec.retention_days,
         purpose: view.spec.purpose.clone(),
         readers: 0b1011,
+    };
+    if view.spec.shows_few() && policy.collects() {
+        policy.domains.push(entry(SHOWS_FEW, 1, 0));
     }
+    policy
 }
 
 const fn pin(n: u8) -> [u8; 32] {
@@ -491,6 +495,11 @@ impl MockWorld<'_> {
     /// Nothing reported yet: the first hour after turning analytics on.
     pub const fn analytics_empty(&mut self) {
         self.0.analytics.empty = true;
+    }
+
+    /// What the organization turned on starts a day from now.
+    pub const fn analytics_starts_tomorrow(&mut self) {
+        self.0.analytics.view.dns_from = NOW + 24 * 3_600;
     }
 
     /// The organization collects DNS at `level` (its delay already past);

@@ -174,12 +174,15 @@ pub fn rise_text(policy: &AnalyticsPolicy, now: i64) -> String {
     if policy.per_device {
         sentences.push(t!("collected-per-device").to_owned());
     }
+    if policy.shows_few() {
+        sentences.push(t!("collected-shows-few").to_owned());
+    }
     sentences.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
-    use acequia_core::control::analytics::DomainLevel;
+    use acequia_core::control::analytics::{DomainLevel, SHOWS_FEW};
     use acequia_i18n::{Lang, set_thread_language};
 
     use super::*;
@@ -242,6 +245,18 @@ mod tests {
         assert!(
             late.ends_with("Se guardan también por dispositivo."),
             "{late}"
+        );
+        // Not a domain, but members are told of it.
+        rise.domains.push(DomainLevel {
+            code: SHOWS_FEW,
+            level: 1,
+            from: 0,
+        });
+        assert_eq!(collected(&rise).len(), 4);
+        let few = rise_text(&rise, NOW);
+        assert!(
+            few.ends_with("Se muestran cifras de una o dos personas."),
+            "{few}"
         );
     }
 }

@@ -209,6 +209,51 @@ fn the_settings_fields_take_what_is_typed() {
     }
 }
 
+/// A minimum of one is for networks of one person: the settings warn, and
+/// a sole owner may.
+#[test]
+fn a_sole_owner_lowers_the_minimum_to_one() {
+    let mut h = Harness::new(start(
+        Scenario::SoleAdmin,
+        Tab::Admin,
+        Route::AnalyticsSettings,
+    ));
+    assert!(!h.has("Las cifras señalarán a una persona"));
+    h.click("5");
+    h.key(Key::Named(NamedKey::End));
+    h.key(Key::Named(NamedKey::Backspace));
+    h.type_text("1");
+    assert!(
+        h.has("Las cifras señalarán a una persona"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(
+        h.has("Se muestran cifras de una o dos personas."),
+        "{:?}",
+        h.texts()
+    );
+    h.click("Guardar");
+    assert!(h.has("Analítica guardada"), "{:?}", h.texts());
+}
+
+/// Before collection starts the screens say when, not that data is late.
+#[test]
+fn an_empty_screen_says_when_collection_starts() {
+    for (starts, title) in [(false, "Aún no hay datos"), (true, "Empieza ")] {
+        let o = start(Scenario::SoleAdmin, Tab::Admin, Route::Analytics);
+        let h = Harness::with(o, |b| {
+            b.with_world(|w| {
+                w.analytics_empty();
+                if starts {
+                    w.analytics_starts_tomorrow();
+                }
+            });
+        });
+        assert!(h.has_part(title), "{:?}", h.texts());
+    }
+}
+
 /// The on-screen keyboard's edits (Android) reach a field as presses:
 /// typed text with accents, a correction, and the editor action.
 #[test]

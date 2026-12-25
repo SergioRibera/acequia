@@ -6,7 +6,8 @@
 //! and dimensions in memory, then every cell (a group, a list, an entry or
 //! a name within its group, or the group itself when no such dimension is
 //! asked for) is kept only when the owner buckets seen in the range
-//! number at least the threshold. Cells under it fold into one `other`
+//! number at least the threshold. The organization's total, split by
+//! nothing but time, is always shown. Cells under it fold into one `other`
 //! cell, returned only when its own owners reach the threshold.
 //! [`suppress`] is that rule alone, tested as a property. Before it, a
 //! group that differs from another by a few people is taken out
@@ -236,6 +237,14 @@ pub(crate) struct Plan {
     pub(crate) org_threshold: u8,
     /// Who is in each group, for telling groups a few people apart.
     pub(crate) people: Arc<overlap::People>,
+}
+
+impl Plan {
+    /// Whether it asks for the organization's total, split by nothing but
+    /// time: what no threshold hides.
+    pub(crate) fn asks_total(&self) -> bool {
+        self.group.is_none() && self.group_by.iter().all(|by| *by == Dimension::Time)
+    }
 }
 
 /// The result before labels: column names, rows, cells folded.
@@ -822,7 +831,7 @@ fn shape(plan: &Plan, source: &Source, base: Vec<Base>, owners: &HashMap<Cell, u
         }
     }
     computed.columns = columns;
-    if plan.dataset == Dataset::DnsDevice {
+    if plan.dataset == Dataset::DnsDevice || plan.asks_total() {
         computed.rows = rows;
         return computed;
     }

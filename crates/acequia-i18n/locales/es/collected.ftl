@@ -29,6 +29,7 @@ collected-detail-inventory = Sistema y su versión principal, tipo de equipo, pr
 collected-since = Desde el { $when }.
 collected-starts = Empieza el { $when }.
 collected-per-device = Se guardan también por dispositivo.
+collected-shows-few = Se muestran cifras de una o dos personas.
 
 # Lo que se envía (Q22): cada valor del informe.
 sent-col-value = Valor

@@ -40,8 +40,8 @@ pub use analytics::{
     AnalyticsDomainsSpec, AnalyticsDomainsView, AnalyticsMoreDomainsSpec, AnalyticsMoreDomainsView,
     AnalyticsQuery, AnalyticsResult, AnalyticsRow, AnalyticsSettingsSpec, AnalyticsSettingsView,
     Column, Comparison, Coverage, DOMAINS_DELAY_HOURS, Dataset, DatasetDomain, Dimension,
-    ExportDay, Granularity, HOURLY_DAYS, K_DEFAULT, K_RANGE, QUERY_DAYS_MAX, RESULT_ROWS_MAX,
-    RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
+    ExportDay, Granularity, HOURLY_DAYS, K_DEFAULT, K_FEW, K_RANGE, QUERY_DAYS_MAX,
+    RESULT_ROWS_MAX, RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
 };
 pub use ask::{ASKS_PER_DAY, AskBox, AskState, AskSubject, AskView};
 pub use dns_lists::{

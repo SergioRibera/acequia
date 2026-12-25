@@ -23,7 +23,7 @@ topic you are about to change.
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
-| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 8 |
+| [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 9 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
 
@@ -236,6 +236,7 @@ In each table, oldest first.
 | 2026-12-24 | [Cached lists outlive a restart, and the first filter does not wait for downloads](dns.md#12-24-cached-lists-outlive-a-restart) |
 | 2026-12-24 | [Clients keep an answer that passed for a minute at most](dns.md#12-24-passed-answers-are-kept-a-minute) |
 | 2026-12-24 | [A new filter empties the system's DNS cache, and notices count sites](dns.md#12-24-the-systems-cache-is-emptied-and-notices-count-sites) |
+| 2026-12-24 | [The organization's totals are always shown, and `k` goes down to 1](analytics.md#12-24-totals-are-always-shown) |
 
 ### Client service and command line
 

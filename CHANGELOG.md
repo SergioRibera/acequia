@@ -10,6 +10,15 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Changed
+
+- Analytics always show the organization's totals, however few people it has.
+  Groups, lists and names keep the minimum of people per figure, which an
+  owner can now lower to 1, for a network of one person or a household;
+  members are told. Needs the coordinator updated.
+- Analytics say when collection starts, or that too few people are behind a
+  figure, instead of only that there is no data.
+
 ### Fixed
 
 - Block lists survive a restart of the client. Each start deleted the ones on

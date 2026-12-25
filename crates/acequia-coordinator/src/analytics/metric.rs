@@ -1733,6 +1733,11 @@ fn shape(plan: &Plan, source: Source, base: Vec<Base>, owners: &HashMap<Cell, u6
         })
         .collect();
     computed.columns = columns_of(plan, dataset.metrics().iter().copied());
+    if plan.asks_total() && !per_device {
+        computed.rows = rows;
+        computed.rows.sort_by(|a, b| a.keys.cmp(&b.keys));
+        return computed;
+    }
     if dataset == Dataset::ExitServing {
         // An exit node's volumes stand for its users: shown only when it
         // served at least `k` of them at once in the bucket.
