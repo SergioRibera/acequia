@@ -130,7 +130,6 @@ backend-turn-on-system-firewall = Turn on the system firewall.
 backend-update-acequia = Update acequia.
 backend-rule-is-on-schedule-now = The rule is on schedule now
 backend-rule-works-only-on-its-schedule = The rule works only on its schedule
-backend-this-device = this device
 backend-it-names-something-that-no-longer = It names something that no longer exists.
 backend-advanced-rule = Advanced rule
 backend-can-access-now = Can access now

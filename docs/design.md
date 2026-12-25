@@ -344,8 +344,8 @@ checks its own grant before forwarding.
   reads screen lock, storage encryption and Android's security patch
   level. Computers too: istmo-vpn's `desktop::HostSecurity` reads disk
   encryption, the firewall, the screen lock of everyone signed in and the
-  last update on Linux, macOS and Windows. Left: only Linux has been tried
-  by hand; window managers that lock with nothing on the session's bus or
+  last update on Linux, macOS and Windows. Left: macOS and
+  Windows have only been read in istmo's CI; window managers that lock with nothing on the session's bus or
   no idle daemon are unknown, and iOS tells no patch level.
 - **Owner-only files on Windows.** Closed: istmo's `private_files` creates
   key and state files `0600` in `0700` directories on Unix and gives them a
