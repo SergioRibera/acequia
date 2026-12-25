@@ -556,7 +556,15 @@ impl Node {
         }
     }
 
-    pub(crate) fn kill(mut self) {
+    /// Stops the daemon now; dropping the node does the same.
+    pub(crate) fn kill(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Node {
+    /// A test that fails leaves no daemon behind.
+    fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(mut holder) = self.holder.take() {
