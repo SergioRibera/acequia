@@ -1,4 +1,4 @@
-dns-required-by-policy = Required by the { $policy_group } policy
+dns-required-by-policy = Your organization keeps it on
 dns-policy = { $policy_group } policy
 dns-1-list-lists = { $lists ->
         [one] 1 list
@@ -12,8 +12,7 @@ dns-couldn-t-change-filter = Couldn't change the filter: { $e }
 dns-blocked-24-h = blocked, 24 h
 dns-lookups-and-filtering-since-filter-started = Lookups and filtering since the filter started.
 dns-can-t-pause-it = Can't pause it
-dns-your-organization-requires-filter-on-devices = Your organization requires the filter on { $policy_group } devices.
-dns-see-policy = See policy
+dns-your-organization-requires-filter-on-devices = Your organization keeps the connection on, and the filter with it.
 dns-nothing-blocked-in-24-h = Nothing blocked in 24 h
 dns-domains-your-dns-policy-filters-show = Domains your DNS policy filters show up here.
 dns-recently-blocked = Recently blocked

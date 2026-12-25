@@ -58,7 +58,6 @@ impl Component for DnsScreen {
         let dns = use_live_load(|b| b.dns());
         let preview = use_live_load(|b| b.analytics_preview());
         let backend = use_backend();
-        let platform = crate::ui::shell::use_platform();
         let confirm = use_state(|| false);
         let clearing = use_state(|| false);
         let mut asking = use_state(|| None::<AskSubject>);
@@ -82,7 +81,6 @@ impl Component for DnsScreen {
                         p,
                         store,
                         backend: &backend,
-                        platform: &platform,
                         loader: dns,
                         confirm,
                         unblock: Unblock::of(&backend, asking, &mine),
@@ -120,7 +118,6 @@ struct Ctx<'a> {
     p: Palette,
     store: Store,
     backend: &'a crate::backend::BackendHandle,
-    platform: &'a crate::ui::shell::PlatformHandle,
     loader: crate::ui::store::Loader<DnsInfo>,
     confirm: State<bool>,
     unblock: Unblock<'a>,
@@ -153,7 +150,6 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
         p,
         store,
         backend,
-        platform,
         loader,
         ..
     } = *ctx;
@@ -161,10 +157,7 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
     let enforced = info.enforced;
     let backend_toggle = backend.clone();
     let subtitle = if enforced {
-        vec![t!(
-            "dns-required-by-policy",
-            policy_group = info.policy_group
-        )]
+        vec![t!("dns-required-by-policy").into()]
     } else if enabled {
         vec![
             t!("dns-policy", policy_group = info.policy_group),
@@ -241,19 +234,12 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
     let since_start = hint(t!("dns-lookups-and-filtering-since-filter-started"), p);
     let mut out = vec![header.into_element()];
     if enforced {
-        let platform = platform.clone();
         out.push(
             Banner::new(
                 Tone::Info,
                 t!("dns-can-t-pause-it"),
-                t!(
-                    "dns-your-organization-requires-filter-on-devices",
-                    policy_group = info.policy_group
-                ),
+                t!("dns-your-organization-requires-filter-on-devices"),
             )
-            .action(t!("dns-see-policy"), move || {
-                platform.open("https://acme.example/politica-dns");
-            })
             .into_element(),
         );
     }

@@ -1205,12 +1205,16 @@ impl Backend for IpcBackend {
             let Reply::Dns(dns) = call.await? else {
                 return Err(unexpected());
             };
-            let enabled = matches!(status.await?, Reply::Status(s) if s.preferences.accept_dns);
+            let Reply::Status(status) = status.await? else {
+                return Err(unexpected());
+            };
+            let enabled = status.preferences.accept_dns;
             let words = list_words(words.await);
             let rules = rules_in_force(rules.await);
             Ok(DnsInfo {
                 enabled,
-                enforced: false,
+                // A locked connection keeps the filter on with it.
+                enforced: status.locked && enabled,
                 policy_group: dns.domain.map(|d| d.to_string()).unwrap_or_default(),
                 lists: u32::try_from(dns.blocklists.len()).unwrap_or(u32::MAX),
                 blocked_day: u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX),
