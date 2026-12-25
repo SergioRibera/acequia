@@ -10,6 +10,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-25
+
 ### Changed
 
 - Analytics always show the organization's totals, however few people it has.
@@ -18,9 +20,19 @@ Each GitHub release carries its own notes, generated from the `feat`,
   members are told. Needs the coordinator updated.
 - Analytics say when collection starts, or that too few people are behind a
   figure, instead of only that there is no data.
+- Messages at the bottom of the app behave as such: a tap or a drag to a side
+  or down dismisses them, and they stay while the pointer is on them.
+- The tray icon opens the app with a click, so its menu no longer has "Open
+  acequia". It names the network as the app does, not by its domain.
 
 ### Fixed
 
+- In the app, rows, cards and figures line up, texts that were cut wrap, and
+  corners of cards are whole.
+- On phones, a long address no longer puts its copy button over the switch of
+  the connection.
+- The DNS filter's switch shows locked when the organization keeps the
+  connection on. It could be pressed, and failed.
 - Block lists survive a restart of the client. Each start deleted the ones on
   disk and got them again, and nothing was blocked meanwhile: from one minute
   to several. Names written in a rule also apply without waiting for lists.
