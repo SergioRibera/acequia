@@ -7,8 +7,10 @@
 //! (1 minute up to 1 hour) until they load or the pinned set changes. A list
 //! its URL no longer serves as pinned, or imported from a file, comes
 //! from the coordinator's copy instead. The
-//! previous filter stays active until its replacement is built, and cached
-//! lists no longer pinned are pruned after each pass.
+//! previous filter stays active until its replacement is built; where there
+//! is none, the names the rules write apply at once and the lists as they
+//! load. Cached lists no longer pinned are pruned after each pass, once the
+//! coordinator has said which ones are.
 //!
 //! A device whose memory is tight bounds the rules it holds
 //! ([`BlocklistLimits::max_rules`], 8 bytes each in the filter): lists are
@@ -46,6 +48,8 @@ const PART_TIMEOUT: Duration = Duration::from_secs(30);
 /// in a row are taken.
 const PART_PAUSE: Duration = Duration::from_secs(1);
 const PART_WAITS: u32 = 30;
+/// How often lists that loaded join the filter while others still download.
+const PROGRESS: Duration = Duration::from_secs(2);
 /// How far the clocks may drift apart before the filter is made again.
 const CLOCK_SLACK_SECS: i64 = 5;
 
@@ -85,6 +89,8 @@ impl Blocklists {
             limits,
             resolver,
             report,
+            told: false,
+            blocking: false,
         };
         let task = tokio::spawn(loader.run(receiver, copies_held));
         Self { pins, copies, task }
@@ -393,6 +399,11 @@ struct Loader {
     limits: BlocklistLimits,
     resolver: Arc<Resolver>,
     report: Report,
+    /// The coordinator has said which lists the device wants. Until then
+    /// the cached ones are not known to be old.
+    told: bool,
+    /// The last filter applied blocks something.
+    blocking: bool,
 }
 
 /// How one list of a pass ended.
@@ -408,7 +419,7 @@ enum Outcome {
 
 impl Loader {
     async fn run(
-        self,
+        mut self,
         mut pins: watch::Receiver<Pinned>,
         mut copies: watch::Receiver<Option<Weak<Session>>>,
     ) {
@@ -416,8 +427,8 @@ impl Loader {
         loop {
             let pinned = pins.borrow_and_update().clone();
             let copies_held = copies.borrow_and_update().clone();
-            let failed = if let Some(fetcher) = &self.fetcher {
-                self.load(fetcher, &pinned, copies_held).await
+            let failed = if let Some(fetcher) = self.fetcher.clone() {
+                self.load(&fetcher, &pinned, copies_held).await
             } else {
                 // Names of rules need no download.
                 self.resolver.set_filter(pinned.filter(Vec::new()));
@@ -460,7 +471,7 @@ impl Loader {
     /// One pass: loads `wanted`, applies what loaded within the limits;
     /// `true` when a list failed and is worth retrying.
     async fn load(
-        &self,
+        &mut self,
         fetcher: &Fetcher,
         pinned: &Pinned,
         copies: Option<Weak<Session>>,
@@ -469,6 +480,13 @@ impl Loader {
         let mut lists = Vec::new();
         let mut outcomes = Vec::new();
         let mut held = 0usize;
+        // Nothing blocks yet: what is known applies without waiting for
+        // downloads that may take minutes.
+        let first = !self.blocking && pinned.blocks();
+        if first {
+            self.resolver.set_filter(pinned.filter(Vec::new()));
+        }
+        let mut applied = tokio::time::Instant::now();
         for reference in wanted {
             let loaded = match fetcher.load(reference).await {
                 Ok(list) => Ok(list),
@@ -507,8 +525,14 @@ impl Loader {
                 }
             };
             outcomes.push((reference.url.clone(), outcome));
+            // Held twice for a moment, which a tight memory cannot take.
+            if first && self.limits.max_rules.is_none() && applied.elapsed() >= PROGRESS {
+                self.resolver.set_filter(pinned.filter(lists.clone()));
+                applied = tokio::time::Instant::now();
+            }
         }
         self.resolver.set_filter(pinned.filter(lists));
+        self.blocking = pinned.blocks();
         let failed = outcomes
             .iter()
             .any(|(_, outcome)| matches!(outcome, Outcome::Failed(_)));
@@ -521,7 +545,10 @@ impl Loader {
                     |at| outcomes.swap_remove(at).1,
                 )
         }));
-        if let Err(error) = fetcher.prune(wanted).await {
+        self.told |= pinned.rules.is_some() || !wanted.is_empty();
+        if self.told
+            && let Err(error) = fetcher.prune(wanted).await
+        {
             tracing::warn!(%error, "cannot prune the blocklist cache");
         }
         failed
@@ -662,5 +689,54 @@ mod tests {
         }
         assert!(shown.contains("https://lists.example:8443"), "{shown}");
         assert_eq!(statuses.first().map(|status| status.rules), Some(7));
+    }
+
+    /// A restart hears of its rules after it starts: the lists it cached
+    /// are still there then, and go once no rule wants them.
+    #[tokio::test]
+    async fn cached_lists_outlive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = b"ads.example\n".to_vec();
+        let list = BlocklistRef {
+            // Nothing answers there: only the cache has it.
+            url: "https://127.0.0.1:1/ads.txt".to_owned(),
+            blake3: *blake3::hash(&content).as_bytes(),
+            format: BlocklistFormat::Domains,
+        };
+        let fetcher = Fetcher::new(acequia_dns::FetchConfig::new(dir.path())).unwrap();
+        fetcher.load_content(&list, content).await.unwrap();
+        let cached = || std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(cached(), 1);
+
+        let mut loader = Loader {
+            fetcher: Some(fetcher.clone()),
+            limits: BlocklistLimits::default(),
+            resolver: Arc::new(Resolver::new(
+                acequia_dns::ResolverConfig::default(),
+                acequia_dns::Upstreams::from(Vec::new()),
+            )),
+            report: Box::new(|_| ()),
+            told: false,
+            blocking: false,
+        };
+        assert!(!loader.load(&fetcher, &Pinned::default(), None).await);
+        assert_eq!(cached(), 1);
+
+        let mut pinned = governed(vec![DnsRule {
+            lists: vec![0],
+            ..rule(false, &["example.com"])
+        }]);
+        let by = pinned.rules.as_mut().unwrap();
+        by.rules = Arc::new(DnsRules {
+            lists: vec![list],
+            ..DnsRules::clone(&by.rules)
+        });
+        assert!(!loader.load(&fetcher, &pinned, None).await);
+        assert!(loader.blocking);
+        assert_eq!(cached(), 1);
+
+        assert!(!loader.load(&fetcher, &Pinned::default(), None).await);
+        assert!(!loader.blocking);
+        assert_eq!(cached(), 0);
     }
 }

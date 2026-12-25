@@ -10,6 +10,12 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Fixed
+
+- Block lists survive a restart of the client. Each start deleted the ones on
+  disk and got them again, and nothing was blocked meanwhile: from one minute
+  to several. Names written in a rule also apply without waiting for lists.
+
 ## [0.1.2] - 2026-12-24
 
 The coordinator's database gains a column: update the coordinator first.
