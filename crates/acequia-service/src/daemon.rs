@@ -121,7 +121,7 @@ const COMMAND_QUEUE: usize = 16;
 const PEER_REQUEST_QUEUE: usize = 256;
 /// Host change reports waiting for the daemon task; one pending report of
 /// each kind is enough, as each makes the task re-check everything.
-const TUNNEL_EVENT_QUEUE: usize = 2;
+const TUNNEL_EVENT_QUEUE: usize = 3;
 /// How long the daemon waits for the session to run the socket hook on its
 /// live socket; a session that is not streaming answers at once or once it
 /// is.
@@ -281,10 +281,10 @@ impl Daemon {
         );
         let server = serve_ipc(&settings, handler)?;
         shared.set_publisher(server.publisher());
-        let blocklists = start_blocklists(&settings, &resolver, &shared);
         let (failures_tx, failures) = mpsc::channel(8);
         let (peer_requests_tx, peer_requests) = mpsc::channel(PEER_REQUEST_QUEUE);
         let (tunnel_events_tx, tunnel_events) = mpsc::channel(TUNNEL_EVENT_QUEUE);
+        let blocklists = start_blocklists(&settings, &resolver, &shared, tunnel_events_tx.clone());
         let mut node = Node {
             // Before `settings` moves in.
             underlay: UnderlayBypass::new(settings.exit.socket_bypass()),
@@ -438,6 +438,7 @@ fn start_blocklists(
     settings: &Settings,
     resolver: &Arc<Resolver>,
     shared: &Arc<Shared>,
+    events: mpsc::Sender<TunnelEvent>,
 ) -> Blocklists {
     let fetch = FetchConfig {
         destinations: settings.dns.blocklist_destinations,
@@ -450,6 +451,9 @@ fn start_blocklists(
     let report = Box::new(move |statuses| {
         shared.update(|core| core.dns.blocklists = statuses);
         shared.publish_state();
+        // A full queue has the daemon busy with the host; answers are kept
+        // for a minute at most.
+        let _ = events.try_send(TunnelEvent::Filter);
     });
     Blocklists::start(
         fetcher,

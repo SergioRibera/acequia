@@ -80,6 +80,9 @@ pub(crate) enum TunnelEvent {
     /// The system resolver configuration may have been rewritten by
     /// someone else (a DHCP client, `NetworkManager`): re-check it.
     Dns,
+    /// The stub filters names differently: the system forgets the answers
+    /// it kept.
+    Filter,
 }
 
 /// Where the link and DNS changes are journaled: the state directory, so
@@ -837,13 +840,25 @@ impl<I: PacketIo + 'static> Tunnel<I> {
     /// The host changed: system DNS is checked again (and re-applied when
     /// something else rewrote it), the stub's upstreams follow the
     /// system's, and the socket bypass follows the default gateway. True
-    /// when the node's live sockets must get the socket hook again.
+    /// when the node's live sockets must get the socket hook again. A
+    /// change of the filter only empties the system's DNS cache.
     pub(crate) async fn host_changed(
         &mut self,
         event: TunnelEvent,
         netmap: &Netmap,
         resolver: &Resolver,
     ) -> bool {
+        if event == TunnelEvent::Filter {
+            if let Some(applied) = &self.dns
+                && let Err(error) = applied.dns.flush().await
+            {
+                tracing::warn!(
+                    error = %error_chain(&error),
+                    "cannot empty the system's DNS cache"
+                );
+            }
+            return false;
+        }
         if let Some(applied) = &mut self.dns {
             match applied.dns.enforce().await {
                 Ok(Enforcement::Intact) => {}
