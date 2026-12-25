@@ -234,7 +234,6 @@ enum TrayAction {
     Dns,
     /// Switch to the saved network of this organization (its id text).
     Network(String),
-    Open,
     Settings,
     Quit,
 }
@@ -272,18 +271,26 @@ enum PopoverCommand {
     Quit,
 }
 
+/// The menu of the secondary click; the primary one opens the popover
+/// ([`tray`]). Networks go by the name the person sees in the app.
 fn menu(
     shown: &TrayView,
     networks: &[TrayNetwork],
 ) -> impl istmo_tray::MenuSource<Action = TrayAction> {
     let TrayView {
         state,
-        ref org,
+        ref domain,
         dns,
         locked,
     } = *shown;
     let header = match state {
-        TrayState::Connected => t!("app-connected-to", org = org),
+        TrayState::Connected => {
+            let name = networks
+                .iter()
+                .find(|network| network.active)
+                .map_or(domain, |network| &network.label);
+            t!("app-connected-to", org = name)
+        }
         TrayState::Connecting => t!("app-connecting").to_owned(),
         TrayState::Attention => t!("app-needs-attention").to_owned(),
         TrayState::Error => t!("app-service-unavailable").to_owned(),
@@ -321,8 +328,6 @@ fn menu(
             })
         })
         .separator()
-        .item(TrayAction::Open, t!("app-open-acequia"))
-        .shortcut("CmdOrCtrl+O")
         .item(TrayAction::Settings, t!("app-settings"))
         .shortcut("CmdOrCtrl+,")
         .separator()
@@ -340,7 +345,7 @@ fn menu(
 /// What the tray shows of the service.
 struct TrayView {
     state: TrayState,
-    org: String,
+    domain: String,
     dns: bool,
     /// The organization keeps the connection on.
     locked: bool,
@@ -350,7 +355,7 @@ struct TrayView {
 fn tray_state(client: &Client) -> TrayView {
     match client.request(&Request::Status) {
         Ok(Reply::Status(s)) => {
-            let org = match &s.login {
+            let domain = match &s.login {
                 LoginState::LoggedIn(me) => me.domain.to_string(),
                 _ => String::new(),
             };
@@ -365,14 +370,14 @@ fn tray_state(client: &Client) -> TrayView {
             };
             TrayView {
                 state,
-                org,
+                domain,
                 dns: s.preferences.accept_dns,
                 locked: s.locked,
             }
         }
         _ => TrayView {
             state: TrayState::Error,
-            org: String::new(),
+            domain: String::new(),
             dns: false,
             locked: false,
         },
@@ -445,9 +450,6 @@ fn tray(
             }
             TrayAction::Settings => {
                 let _ = links.unbounded_send("acequia://settings".into());
-                let _ = popover.unbounded_send(PopoverCommand::Show);
-            }
-            TrayAction::Open => {
                 let _ = popover.unbounded_send(PopoverCommand::Show);
             }
             TrayAction::Quit => {

@@ -14,7 +14,6 @@ app-connect = Connect
 app-exit-node = Exit node
 app-dns-filter-on = DNS filter on
 app-network = Network
-app-open-acequia = Open acequia
 app-settings = Settings
 app-quit-acequia = Quit acequia
 app-connection-locked-by-organization = Connection locked by your organization

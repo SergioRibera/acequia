@@ -14,7 +14,6 @@ app-connect = Conectar
 app-exit-node = Exit node
 app-dns-filter-on = Filtro DNS activo
 app-network = Red
-app-open-acequia = Abrir acequia
 app-settings = Ajustes
 app-quit-acequia = Salir de acequia
 app-connection-locked-by-organization = Conexión bloqueada por tu organización
