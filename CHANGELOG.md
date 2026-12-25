@@ -18,6 +18,9 @@ Each GitHub release carries its own notes, generated from the `feat`,
 - A list or rule applies within a minute to names already visited. The system
   and browsers kept the old answer for as long as the site said, so a site
   opened while the lists loaded stayed open, with no notification.
+- The client empties the computer's DNS cache when its filter changes.
+- Notifications of blocked names count sites, not each of a page's hosts, and
+  allow 20 an hour per list instead of 6: a few visits used them up.
 
 ## [0.1.2] - 2026-12-24
 

@@ -58,3 +58,7 @@ edited; a later entry that changes one says so.
 <a id="12-24-passed-answers-are-kept-a-minute"></a>
 
 - **2026-12-24 — Clients keep an answer that passed for a minute at most.** The stub caps the TTL of every forwarded answer at 60 seconds (`PASSED_TTL`), where it did so only for names under a rule with hours or an end. **Seen on a desktop:** systemd-resolved kept the real address of a site asked for while the lists loaded, so it opened with the lists in force, and nobody was told, since the stub never saw the name again. New rules and lists had the same delay. **Cost:** clients ask the stub more often; its own cache keeps the original TTL, so upstreams do not notice. **Not covered:** connections already open stay open.
+
+<a id="12-24-the-systems-cache-is-emptied-and-notices-count-sites"></a>
+
+- **2026-12-24 — A new filter empties the system's DNS cache, and notices count sites.** After every pass of the list loader the service calls istmo's new `SystemDns::flush` (systemd-resolved, macOS, Windows), so the minute an answer that passed may be kept is left to browsers. Phones have no such call; the minute holds there. Notices of blocked names were one per name an hour, one per list every 30 seconds and 6 an hour, and a site with several hosts and a couple of visits silenced its list for the rest of the hour. **Now:** one per site every 15 minutes, one per list every 10 seconds, 20 an hour. A site is the last two labels, or three under a short one (`co.uk`); a guess, chosen over carrying the public suffix list.

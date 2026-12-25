@@ -4,7 +4,7 @@
 //! blocks one.
 //!
 //! A page asks for dozens of names and programs retry in the background, so
-//! notices are few: one per name an hour, one per list every
+//! notices are few: one per site every [`SITE_GAP`], one per list every
 //! [`LIST_GAP`] and [`LIST_PER_HOUR`] an hour. The names stay on the
 //! device: they reach only its administrators and operator
 //! ([`acequia_ipc::Access::Account`]).
@@ -21,13 +21,16 @@ use acequia_ipc::dns_history::{BlockedByList, DnsListInfo, DnsRuleInfo};
 
 use crate::status::{Audience, EventSink};
 
-/// Between two notices of one list.
-const LIST_GAP: Duration = Duration::from_secs(30);
+/// Between two notices of one site, whichever of its names is blocked.
+const SITE_GAP: Duration = Duration::from_mins(15);
+/// Between two notices of one list: what a page loads from other sites
+/// comes with it.
+const LIST_GAP: Duration = Duration::from_secs(10);
 /// Notices of one list in an hour.
-const LIST_PER_HOUR: usize = 6;
+const LIST_PER_HOUR: usize = 20;
 const HOUR: Duration = Duration::from_hours(1);
-/// Names remembered so as not to repeat them.
-const NAMES_KEPT: usize = 256;
+/// Sites remembered so as not to repeat them.
+const SITES_KEPT: usize = 256;
 
 /// The lists in words, and what was said of them.
 #[derive(Debug, Default)]
@@ -35,7 +38,7 @@ struct Words {
     notes: HashMap<[u8; 32], (Arc<DnsListNote>, Arc<str>)>,
     /// When each list last spoke, within the hour.
     spoke: HashMap<String, VecDeque<SystemTime>>,
-    names: VecDeque<(String, SystemTime)>,
+    sites: VecDeque<(String, SystemTime)>,
     rules: Arc<DnsRules>,
     clock_ahead: i64,
 }
@@ -46,6 +49,19 @@ pub(crate) fn unix_seconds(at: SystemTime) -> i64 {
         .ok()
         .and_then(|since| i64::try_from(since.as_secs()).ok())
         .unwrap_or_default()
+}
+
+/// The site `name` belongs to: its last two labels, or three under a short
+/// one such as `co.uk`. A guess, enough to keep a page from telling of each
+/// of its hosts.
+fn site_of(name: &str) -> &str {
+    let mut dots = name.rmatch_indices('.').map(|(at, _)| at);
+    let (Some(last), Some(second)) = (dots.next(), dots.next()) else {
+        return name;
+    };
+    let short = last - second - 1 <= 3;
+    let cut = if short { dots.next() } else { Some(second) };
+    cut.and_then(|at| name.get(at + 1..)).unwrap_or(name)
 }
 
 /// A rule in force.
@@ -79,8 +95,9 @@ impl Words {
         let recent = |then: SystemTime, within: Duration| {
             at.duration_since(then).is_ok_and(|ago| ago < within)
         };
-        self.names.retain(|(_, then)| recent(*then, HOUR));
-        if self.names.iter().any(|(seen, _)| seen == name) {
+        let site = site_of(name);
+        self.sites.retain(|(_, then)| recent(*then, SITE_GAP));
+        if self.sites.iter().any(|(seen, _)| seen == site) {
             return false;
         }
         let spoke = self.spoke.entry(list.to_owned()).or_default();
@@ -90,10 +107,10 @@ impl Words {
             return false;
         }
         spoke.push_back(at);
-        if self.names.len() == NAMES_KEPT {
-            self.names.pop_front();
+        if self.sites.len() == SITES_KEPT {
+            self.sites.pop_front();
         }
-        self.names.push_back((name.to_owned(), at));
+        self.sites.push_back((site.to_owned(), at));
         true
     }
 }
@@ -315,15 +332,29 @@ mod tests {
         block(&notices, 1, "static.fbcdn.net", at(1));
         block(&notices, 2, "ads.example", at(2));
         block(&notices, 9, "unknown.example", at(3));
-        block(&notices, 1, "facebook.com", at(120));
+        block(&notices, 1, "www.facebook.com", at(120));
         block(&notices, 1, "tiktok.com", at(121));
         assert_eq!(*heard.0.lock().unwrap(), ["facebook.com", "tiktok.com"]);
-        for n in 0..20 {
-            block(&notices, 1, &format!("n{n}.example"), at(200 + n * 40));
+        for n in 0..40 {
+            block(&notices, 1, &format!("site{n}.example"), at(200 + n * 40));
         }
         assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR);
         block(&notices, 1, "facebook.com", at(3 * 3600));
         assert_eq!(heard.0.lock().unwrap().len(), LIST_PER_HOUR + 1);
+    }
+
+    #[test]
+    fn hosts_of_a_page_are_one_site() {
+        for (name, site) in [
+            ("example.com", "example.com"),
+            ("www.example.com", "example.com"),
+            ("a.b.example.com", "example.com"),
+            ("shop.example.co.uk", "example.co.uk"),
+            ("example.co.uk", "example.co.uk"),
+            ("localhost", "localhost"),
+        ] {
+            assert_eq!(site_of(name), site, "{name}");
+        }
     }
 
     #[test]
