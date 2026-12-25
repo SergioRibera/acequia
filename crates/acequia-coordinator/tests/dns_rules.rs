@@ -21,9 +21,9 @@ use acequia_coordinator::RefreshScope;
 use acequia_coordinator::model::{Device, GroupName, UserName};
 use acequia_core::control::DnsLevel;
 use acequia_core::control::admin::{
-    AdminCall, AdminError, AdminReply, Change, DnsExplanation, DnsGroupFilter, DnsListSource,
-    DnsListSpec, DnsOutcome, DnsRuleRole, DnsRuleSpec, DnsRuleView, Effect, Field, Role,
-    ScheduleSpec, Selector, Submitted, Target,
+    AdminCall, AdminError, AdminReply, Change, DnsExplanation, DnsFilterLockSpec,
+    DnsFilterLockView, DnsGroupFilter, DnsListSource, DnsListSpec, DnsOutcome, DnsRuleRole,
+    DnsRuleSpec, DnsRuleView, Effect, Field, Role, ScheduleSpec, Selector, Submitted, Target,
 };
 use acequia_core::{BlocklistFormat, DnsListId, DnsRuleId, GroupId, UserId};
 use acequia_dns::{Destinations, FetchConfig, Fetcher};
@@ -62,6 +62,8 @@ on_every_backend!(
     a_blocked_name_is_explained,
     undo_sees_every_change_of_a_groups_rule,
     a_rule_tells_only_when_an_admin_says_so,
+    the_filter_lock_reaches_whom_owners_choose,
+    the_filter_lock_survives_whom_it_names,
 );
 
 async fn person(h: &Harness, name: &str, device: &str, group: Option<GroupId>) -> Device {
@@ -693,4 +695,123 @@ async fn a_rule_tells_only_when_an_admin_says_so(h: Harness) {
     block.effect = Effect::Allow;
     submit(&h, &nora, save(&block, true)).await.unwrap();
     assert_eq!(telling().await, []);
+}
+
+async fn filter_lock(h: &Harness, device: &Device) -> DnsFilterLockView {
+    match call(h, device, AdminCall::DnsFilterLock).await.unwrap() {
+        AdminReply::DnsFilterLock(view) => *view,
+        other => panic!("not the lock: {other:?}"),
+    }
+}
+
+async fn set_filter_lock(
+    h: &Harness,
+    device: &Device,
+    enabled: bool,
+    any_of: Vec<Target>,
+    except: Vec<Target>,
+) -> Result<DnsFilterLockView, AdminError> {
+    let lock = DnsFilterLockSpec {
+        enabled,
+        who: Selector { any_of, except },
+    };
+    match call(h, device, AdminCall::DnsFilterLockSet { lock }).await? {
+        AdminReply::DnsFilterLock(view) => Ok(*view),
+        other => panic!("not the lock: {other:?}"),
+    }
+}
+
+async fn locked(h: &Harness, device: &Device) -> bool {
+    h.admin.dns_filter_lock_of(device.id).await.unwrap().locked
+}
+
+async fn the_filter_lock_reaches_whom_owners_choose(h: Harness) {
+    let staff = group(&h, "staff").await;
+    let olga = person(&h, "olga", "olga-laptop", None).await;
+    grant(&h, olga.owner, Role::Owner).await;
+    let nora = admin(&h).await;
+    let lucia = person(&h, "lucia", "lucia-laptop", Some(staff)).await;
+    let tim = person(&h, "tim", "tim-laptop", Some(staff)).await;
+    let org = Target::Org(olga.id.org());
+
+    assert_eq!(filter_lock(&h, &nora).await, DnsFilterLockView::default());
+    assert!(!locked(&h, &lucia).await);
+
+    // Network admins read it, members do not, owners alone change it.
+    let everyone = || vec![org];
+    for other in [&nora, &tim] {
+        assert_eq!(
+            set_filter_lock(&h, other, true, everyone(), Vec::new()).await,
+            Err(AdminError::Forbidden)
+        );
+    }
+    assert_eq!(
+        call(&h, &tim, AdminCall::DnsFilterLock).await,
+        Err(AdminError::Forbidden)
+    );
+
+    let view = set_filter_lock(
+        &h,
+        &olga,
+        true,
+        vec![Target::Group(staff)],
+        vec![Target::Device(tim.id)],
+    )
+    .await
+    .unwrap();
+    assert_eq!((view.people, view.devices), (1, 1));
+    assert!(locked(&h, &lucia).await);
+    assert!(!locked(&h, &tim).await);
+    assert!(!locked(&h, &nora).await);
+    // It is no rule, and is not listed with them.
+    assert_eq!(rules(&h, &nora).await, []);
+
+    // Whoever joins the group gets it, and whoever leaves loses it.
+    h.admin.add_user_to_group(nora.owner, staff).await.unwrap();
+    assert!(locked(&h, &nora).await);
+
+    // Off, it keeps whom it was for.
+    let view = set_filter_lock(&h, &olga, false, view.lock.who.any_of, view.lock.who.except)
+        .await
+        .unwrap();
+    assert_eq!(view.lock.who.any_of, [Target::Group(staff)]);
+    assert!(!locked(&h, &lucia).await);
+
+    let view = set_filter_lock(&h, &olga, true, everyone(), Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(view.lock.who.any_of, everyone());
+    for device in [&olga, &nora, &lucia, &tim] {
+        assert!(locked(&h, device).await);
+    }
+
+    // A lock that is on is for somebody, and not for everyone but everyone.
+    for (any_of, except) in [(Vec::new(), Vec::new()), (everyone(), everyone())] {
+        match set_filter_lock(&h, &olga, true, any_of, except).await {
+            Err(AdminError::Invalid(problems)) => assert_eq!(problems[0].field, Field::Who),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+}
+
+async fn the_filter_lock_survives_whom_it_names(h: Harness) {
+    let staff = group(&h, "staff").await;
+    let olga = person(&h, "olga", "olga-laptop", None).await;
+    grant(&h, olga.owner, Role::Owner).await;
+    let lucia = person(&h, "lucia", "lucia-laptop", None).await;
+    set_filter_lock(
+        &h,
+        &olga,
+        true,
+        vec![Target::Group(staff), Target::User(lucia.owner)],
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    // It does not hold on to the group: deleting it takes it out.
+    h.admin.delete_group(staff).await.unwrap();
+    let view = filter_lock(&h, &olga).await;
+    assert!(view.lock.enabled);
+    assert_eq!(view.lock.who.any_of, [Target::User(lucia.owner)]);
+    assert!(locked(&h, &lucia).await);
 }

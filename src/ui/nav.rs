@@ -142,6 +142,11 @@ pub enum Route {
     PickDnsNames,
     PickDnsSchedule,
     PickDnsUntil,
+    /// Whose devices keep the DNS filter on.
+    DnsFilterLock,
+    PickDnsLockWho {
+        except: bool,
+    },
     /// "¿Por qué se bloquea?" and whom it asks about.
     DnsExplain,
     PickDnsPerson,
@@ -295,6 +300,8 @@ impl Route {
                 | Self::DnsListForm(_)
                 | Self::DnsRule
                 | Self::PickDnsWho { .. }
+                | Self::DnsFilterLock
+                | Self::PickDnsLockWho { .. }
                 | Self::PickDnsLists
                 | Self::PickDnsNames
                 | Self::PickDnsSchedule

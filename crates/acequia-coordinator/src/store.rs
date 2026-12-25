@@ -13,6 +13,7 @@ mod backup;
 mod changes;
 mod devices;
 mod directory;
+mod dns_filter_lock;
 mod dns_lists;
 mod dns_rules;
 pub(crate) mod erase;

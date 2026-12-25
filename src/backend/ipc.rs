@@ -27,12 +27,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::offload::{UiSender, ui_channel};
+use acequia_core::control::DnsFilterLock;
 use acequia_core::control::admin::{AdminCall, AdminReply, Notice as CoreNotice, RequestBox};
 use acequia_ipc::dns_history::{DnsListInfo, DnsRuleInfo};
 use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
-    Client, ClientError, Event, IpcError, Join, Login, LoginState, PeerInfo, PreferencesUpdate,
-    Reply, Request, SessionEnd, SessionState, Topics, TunnelState,
+    Client, ClientError, Event, IpcError, Join, LockedAction, Login, LoginState, PeerInfo,
+    PreferencesUpdate, Reply, Request, SessionEnd, SessionState, Topics, TunnelState,
 };
 
 use self::admin::Admin;
@@ -52,8 +53,8 @@ use crate::backend::types::{
 };
 use crate::backend::types::{Ago, BlockedBy, BlockedDomain, DnsHistory};
 use crate::backend::types::{
-    AllowedName, DnsExplained, DnsList, DnsListId, DnsListSpec, DnsRule, DnsRuleForm, DnsRuleId,
-    DnsRuleReach, PickedText,
+    AllowedName, DnsExplained, DnsFilterLockForm, DnsFilterLockInfo, DnsKeptBy, DnsList, DnsListId,
+    DnsListSpec, DnsRule, DnsRuleForm, DnsRuleId, DnsRuleReach, PickedText,
 };
 use crate::backend::types::{
     Ask, AskBox, AskId, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping, ScimPerson,
@@ -405,6 +406,9 @@ fn map_error(err: ClientError) -> BackendError {
         }
         ClientError::Service(IpcError::Offline) => BackendError::CoordinatorUnreachable,
         ClientError::Service(IpcError::Network(error)) => networks::refusal(error),
+        ClientError::Service(IpcError::Locked(LockedAction::SystemDns)) => {
+            BackendError::Refused(t!("backend-organization-keeps-filter-on").into())
+        }
         ClientError::Service(IpcError::Locked(_)) => {
             BackendError::Refused(t!("backend-organization-keeps-connection-on").into())
         }
@@ -531,6 +535,7 @@ fn map_status(status: &acequia_ipc::Status, ctx: &Context) -> Status {
         locked: status.locked,
         reauthentication: extras.reauthentication,
         suspended: extras.suspension.suspended,
+        dns_filter_locked: extras.dns_filter_lock.locked,
     }
 }
 
@@ -592,11 +597,16 @@ fn read_extras(client: &Client, status: &acequia_ipc::Status, ctx: &Context) {
         Ok(Reply::Suspension(state)) => state,
         _ => Suspension::default(),
     };
+    let dns_filter_lock = match client.request(&Request::DnsFilterLock) {
+        Ok(Reply::DnsFilterLock(state)) => state,
+        _ => DnsFilterLock::default(),
+    };
     ctx.set_extras(state::StatusExtras {
         exits,
         blocked_day,
         reauthentication,
         suspension,
+        dns_filter_lock,
     });
 }
 
@@ -985,6 +995,13 @@ impl Backend for IpcBackend {
                                     None => continue,
                                 }
                             }
+                            Ok(Event::DnsFilterLock(state)) => {
+                                ctx.set_dns_filter_lock(state);
+                                match &shown {
+                                    Some(status) => BackendEvent::Status(map_status(status, &ctx)),
+                                    None => continue,
+                                }
+                            }
                             Ok(Event::Notice(_) | Event::Posture(_) | Event::NameBlocked(_))
                             | Err(_) => {
                                 continue;
@@ -1018,6 +1035,7 @@ impl Backend for IpcBackend {
         let dns = self.call(Request::Dns);
         let asked = self.call(Request::Reauthentication);
         let suspension = self.call(Request::Suspension);
+        let filter_lock = self.call(Request::DnsFilterLock);
         Box::pin(async move {
             match call.await {
                 Ok(Reply::Status(status)) => {
@@ -1042,11 +1060,16 @@ impl Backend for IpcBackend {
                         Ok(Reply::Suspension(state)) => state,
                         _ => Suspension::default(),
                     };
+                    let dns_filter_lock = match filter_lock.await {
+                        Ok(Reply::DnsFilterLock(state)) => state,
+                        _ => DnsFilterLock::default(),
+                    };
                     admin.ctx.set_extras(state::StatusExtras {
                         exits,
                         blocked_day,
                         reauthentication,
                         suspension,
+                        dns_filter_lock,
                     });
                     if connected(&status) && !admin.ctx.account().fresh() {
                         // Roles decide whether the Admin tab shows; a member
@@ -1074,6 +1097,7 @@ impl Backend for IpcBackend {
                     locked: false,
                     reauthentication: Reauthentication::default(),
                     suspended: false,
+                    dns_filter_locked: false,
                 }),
                 Err(err) => Err(err),
             }
@@ -1201,6 +1225,7 @@ impl Backend for IpcBackend {
         let history = self.call(history_page(RECENT_BLOCKED));
         let words = self.call(Request::DnsLists);
         let rules = self.call(Request::DnsRules);
+        let filter_lock = self.call(Request::DnsFilterLock);
         Box::pin(async move {
             let Reply::Dns(dns) = call.await? else {
                 return Err(unexpected());
@@ -1211,10 +1236,19 @@ impl Backend for IpcBackend {
             let enabled = status.preferences.accept_dns;
             let words = list_words(words.await);
             let rules = rules_in_force(rules.await);
+            // An older service knows no such lock.
+            let filter_locked =
+                matches!(filter_lock.await, Ok(Reply::DnsFilterLock(state)) if state.locked);
             Ok(DnsInfo {
                 enabled,
-                // A locked connection keeps the filter on with it.
-                enforced: status.locked && enabled,
+                // Turning it on is always the person's.
+                kept_on: if !enabled {
+                    None
+                } else if status.locked {
+                    Some(DnsKeptBy::Connection)
+                } else {
+                    filter_locked.then_some(DnsKeptBy::Filter)
+                },
                 policy_group: dns.domain.map(|d| d.to_string()).unwrap_or_default(),
                 lists: u32::try_from(dns.blocklists.len()).unwrap_or(u32::MAX),
                 blocked_day: u32::try_from(dns.stats.blocked_last_day).unwrap_or(u32::MAX),
@@ -1786,6 +1820,12 @@ impl Backend for IpcBackend {
     }
     fn turn_dns_rule(&self, id: DnsRuleId, enabled: bool) -> Pending<Submitted> {
         admin::turn_dns_rule(&self.admin(), id, enabled)
+    }
+    fn dns_filter_lock(&self) -> Pending<DnsFilterLockInfo> {
+        admin::dns_filter_lock(&self.admin())
+    }
+    fn set_dns_filter_lock(&self, lock: DnsFilterLockForm) -> Pending<DnsFilterLockInfo> {
+        admin::set_dns_filter_lock(&self.admin(), lock)
     }
     fn delete_dns_rule(&self, id: DnsRuleId) -> Pending<Submitted> {
         admin::delete_dns_rule(&self.admin(), id)

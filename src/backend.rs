@@ -313,6 +313,10 @@ pub trait Backend {
     ) -> Pending<Submitted>;
     fn turn_dns_rule(&self, id: DnsRuleId, enabled: bool) -> Pending<Submitted>;
     fn delete_dns_rule(&self, id: DnsRuleId) -> Pending<Submitted>;
+    /// Whose devices keep the DNS filter on.
+    fn dns_filter_lock(&self) -> Pending<DnsFilterLockInfo>;
+    /// Changes whose devices keep the DNS filter on (owners).
+    fn set_dns_filter_lock(&self, lock: DnsFilterLockForm) -> Pending<DnsFilterLockInfo>;
     /// Why `name` is blocked for a person or a device, or is not.
     fn explain_dns(&self, who: Target, name: String) -> Pending<DnsExplained>;
     fn posture(&self, device: DeviceId) -> Pending<DevicePosture>;

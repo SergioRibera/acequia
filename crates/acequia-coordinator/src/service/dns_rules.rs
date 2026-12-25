@@ -23,7 +23,7 @@ use super::dns_lists::ListWords;
 use super::netmap::Snapshot;
 use crate::error::Error;
 use crate::model::{Clock, Timestamp};
-use crate::store::{DnsRuleRow, Tx};
+use crate::store::{Changed, DnsRuleRow, Tx};
 
 /// Changes of the rules' hours looked at to tell when an answer changes.
 const CHANGES_LOOKED_AT: usize = 64;
@@ -42,6 +42,8 @@ pub(super) struct DnsState {
     /// The rules that are on.
     rules: BTreeMap<DnsRuleId, DnsRuleRow>,
     lists: BTreeMap<DnsListId, RuleList>,
+    /// Whose filter stays on, while the lock is.
+    lock: Option<Selector>,
 }
 
 /// Whom rules are matched against: everything a selector may name them by.
@@ -92,7 +94,9 @@ impl Subject {
 
 impl DnsState {
     pub(super) async fn read(tx: &mut Tx, org: OrgId) -> Result<Self, Error> {
+        let lock = tx.dns_filter_lock(org).await?;
         Ok(Self {
+            lock: lock.enabled.then_some(lock.who),
             rules: tx
                 .dns_rules(org)
                 .await?
@@ -117,8 +121,12 @@ impl DnsState {
         })
     }
 
-    /// Whom the rule `id` is for, while it is on.
+    /// Whom the rule `id` is for, while it is on; the lock too, under the
+    /// id its changes are recorded with.
     pub(super) fn who(&self, id: DnsRuleId) -> Option<&Selector> {
+        if Changed::DnsRule(id) == Changed::dns_filter_lock(id.org()) {
+            return self.lock.as_ref();
+        }
         Some(&self.rules.get(&id)?.rule.who)
     }
 
@@ -274,26 +282,45 @@ impl Snapshot {
         covered(self, org, &convert::selector(who))
     }
 
+    /// How many people and devices `who` covers now.
+    pub(super) fn dns_reach(&self, org: OrgId, who: &Selector) -> (u32, u32) {
+        let devices = self.dns_devices(org, who);
+        let people: BTreeSet<UserId> = devices
+            .iter()
+            .filter_map(|&device| self.directory.owner(device))
+            .collect();
+        (count(people.len()), count(devices.len()))
+    }
+
+    /// Whether the DNS filter of `device` stays on.
+    pub(super) fn dns_filter_locked(&self, device: DeviceId) -> bool {
+        self.dns
+            .lock
+            .as_ref()
+            .is_some_and(|who| Subject::device(self, device).level(who).is_some())
+    }
+
+    /// Whether what a selector names still exists.
+    pub(super) fn exists(&self, target: Target) -> bool {
+        match target {
+            Target::Org(_) => true,
+            Target::Group(group) => self.directory.contains_group(group),
+            Target::User(user) => self.directory.contains_user(user),
+            Target::Device(device) => self.directory.contains_device(device),
+            Target::OwnDevices | Target::Internet { .. } | Target::Shared { .. } => false,
+        }
+    }
+
     /// Whether everybody and everything `who` names still exists.
     fn all_exist(&self, who: &Selector) -> bool {
         who.any_of
             .iter()
             .chain(&who.except)
-            .all(|target| match *target {
-                Target::Org(_) => true,
-                Target::Group(group) => self.directory.contains_group(group),
-                Target::User(user) => self.directory.contains_user(user),
-                Target::Device(device) => self.directory.contains_device(device),
-                Target::OwnDevices | Target::Internet { .. } | Target::Shared { .. } => false,
-            })
+            .all(|target| self.exists(*target))
     }
 
     fn view(&self, row: DnsRuleRow, now: Timestamp) -> DnsRuleView {
-        let devices = self.dns_devices(row.id.org(), &row.rule.who);
-        let people: BTreeSet<UserId> = devices
-            .iter()
-            .filter_map(|&device| self.directory.owner(device))
-            .collect();
+        let (people, devices) = self.dns_reach(row.id.org(), &row.rule.who);
         let state = in_force(&row.rule, now);
         DnsRuleView {
             id: row.id,
@@ -302,8 +329,8 @@ impl Snapshot {
             expired: row.expired,
             active: state.active,
             changes_at: state.changes_at,
-            people: count(people.len()),
-            devices: count(devices.len()),
+            people,
+            devices,
             created_by: row.created_by,
             created_at: row.created_at.0,
         }
@@ -917,8 +944,21 @@ impl<C: Clock> Coordinator<C> {
         Ok(rule)
     }
 
-    /// `who` in a fixed order, without whoever no longer exists.
+    /// [`Self::existing_who`], refused when nobody is left.
     async fn checked_who(&self, tx: &mut Tx, who: &Selector) -> Result<Selector, AdminError> {
+        let found = self.existing_who(tx, who).await?;
+        if found.any_of.is_empty() {
+            return Err(invalid(Field::Who, "choose whom the rule is for"));
+        }
+        Ok(found)
+    }
+
+    /// `who` in a fixed order, without whoever no longer exists.
+    pub(super) async fn existing_who(
+        &self,
+        tx: &mut Tx,
+        who: &Selector,
+    ) -> Result<Selector, AdminError> {
         if who.any_of.len() + who.except.len() > DNS_RULE_WHO_MAX {
             return Err(invalid(Field::Who, "too many people, groups and devices"));
         }
@@ -947,9 +987,6 @@ impl<C: Clock> Coordinator<C> {
                     to.push(target);
                 }
             }
-        }
-        if found.any_of.is_empty() {
-            return Err(invalid(Field::Who, "choose whom the rule is for"));
         }
         Ok(found)
     }

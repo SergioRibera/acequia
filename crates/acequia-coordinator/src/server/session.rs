@@ -22,12 +22,12 @@ use acequia_core::control::admin::{AdminError, AdminRequest, AdminResponse, Fiel
 use acequia_core::control::{
     Approval, AuthRejection, AuthResult, Authenticate, CHUNK_SIZE, ChunkAck, ClientMessage,
     Connect, ConnectOutcome, ConnectResult, ControlError, CoordinatorList, DecodeError,
-    EndpointReport, Enroll, Envelope, Forget, HeldPair, Incoming, InviteRejection, LoginCall,
-    LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer, LookupResult,
-    NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, NextDeviceKey, NextDeviceKeyAnswer,
-    OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, Reauthentication, RedeemInvite,
-    RelayOffer, RotateDeviceKey, ServerHello, ServerMessage, Suspension, TransferId, encode_value,
-    split,
+    DnsFilterLock, EndpointReport, Enroll, Envelope, Forget, HeldPair, Incoming, InviteRejection,
+    LoginCall, LoginRejection, LoginReply, LoginRequest, LoginResponse, Lookup, LookupAnswer,
+    LookupResult, NetmapAck, NetmapChunk, NetmapPayload, NextCoordinatorKey, NextDeviceKey,
+    NextDeviceKeyAnswer, OnDemand, OnDemandPeer, PeerEndpoints, ProtocolVersion, Reauthentication,
+    RedeemInvite, RelayOffer, RotateDeviceKey, ServerHello, ServerMessage, Suspension, TransferId,
+    encode_value, split,
 };
 use acequia_core::{
     CoordinatorKey, DeviceId, DevicePublicKey, Netmap, NetmapVersion, OrgId, PostureReport,
@@ -234,6 +234,8 @@ struct Streaming {
     dns_lists_sent: Option<[u8; 32]>,
     /// Digest of the DNS rules last given.
     dns_rules_sent: Option<[u8; 32]>,
+    /// Whether the node was told its filter stays on.
+    dns_filter_lock_sent: Option<DnsFilterLock>,
     /// When the node was last asked to replace its key.
     rotation_asked: Option<Instant>,
     /// When the device's upkeep was last looked at.
@@ -1357,6 +1359,7 @@ impl<C: Clock + 'static> Session<C> {
             rule_tags_sent: None,
             dns_lists_sent: None,
             dns_rules_sent: None,
+            dns_filter_lock_sent: None,
             rotation_asked: None,
             upkeep_at: Instant::now(),
         }));
@@ -1644,14 +1647,46 @@ impl<C: Clock + 'static> Session<C> {
         self.send(ServerMessage::RuleTags(tags)).await
     }
 
-    /// Gives the node what its DNS filter needs: its rules, and its lists
-    /// in words.
+    /// Gives the node what its DNS filter needs: its rules, its lists in
+    /// words and whether it stays on.
     async fn offer_dns(&mut self) -> Flow {
         let flow = self.offer_dns_lists().await;
         if flow != Flow::Continue {
             return flow;
         }
-        self.offer_dns_rules().await
+        let flow = self.offer_dns_rules().await;
+        if flow != Flow::Continue {
+            return flow;
+        }
+        self.offer_dns_filter_lock().await
+    }
+
+    /// Tells the node whether its person may turn the filter off, when
+    /// that changed since last told.
+    async fn offer_dns_filter_lock(&mut self) -> Flow {
+        let Phase::Streaming(streaming) = &self.phase else {
+            return Flow::Continue;
+        };
+        let lock = match self
+            .shared
+            .coordinator
+            .dns_filter_lock_of(streaming.device)
+            .await
+        {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::debug!(session = %self.id, %error, "DNS filter lock not read");
+                return Flow::Continue;
+            }
+        };
+        let Phase::Streaming(streaming) = &mut self.phase else {
+            return Flow::Continue;
+        };
+        if streaming.dns_filter_lock_sent == Some(lock) {
+            return Flow::Continue;
+        }
+        streaming.dns_filter_lock_sent = Some(lock);
+        self.send(ServerMessage::DnsFilterLock(lock)).await
     }
 
     /// Tells the node how to explain what its block lists block, when that

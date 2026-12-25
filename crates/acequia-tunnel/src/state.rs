@@ -155,6 +155,14 @@ impl Default for LocalNetworkFile {
     }
 }
 
+/// The `dns-filter-lock` file: whether the network's organization keeps
+/// this device's DNS filter on, so it holds before the coordinator answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DnsFilterLockFile {
+    /// The filter stays on.
+    pub locked: bool,
+}
+
 /// A version and when it was first seen or tried.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenVersion {
@@ -626,6 +634,27 @@ impl StateDir {
         write_file(&self.file(LOCAL_NETWORK), &chosen)
     }
 
+    /// Whether this network's organization keeps the DNS filter on, as last
+    /// told.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the file exists but cannot be used
+    /// ([`StateError::NewerVersion`] when a newer acequia wrote it).
+    pub fn dns_filter_lock(&self) -> Result<Option<DnsFilterLockFile>, StateError> {
+        optional(read_file(&self.file(DNS_FILTER_LOCK), MAX_SMALL_FILE))
+    }
+
+    /// Saves whether this network's organization keeps the DNS filter on.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`], or [`StateError::NewerVersion`] when a newer
+    /// acequia wrote the file (it is left as it is).
+    pub fn save_dns_filter_lock(&self, lock: DnsFilterLockFile) -> Result<(), StateError> {
+        write_file(&self.file(DNS_FILTER_LOCK), &lock)
+    }
+
     /// Forgets the identity, the device key, the netmap, the on-demand
     /// pairs, the coordinators, the next coordinator key and the DNS
     /// history (logout).
@@ -642,6 +671,7 @@ impl StateDir {
         remove_if_present(&self.file(NEXT_COORDINATOR_KEY).path)?;
         remove_if_present(&self.file(DNS_HISTORY).path)?;
         remove_if_present(&self.file(ANALYTICS).path)?;
+        remove_if_present(&self.file(DNS_FILTER_LOCK).path)?;
         self.next_device_key().remove()?;
         self.previous_device_key().remove()?;
         self.device_key().remove()
@@ -701,6 +731,11 @@ const UPDATE: Kind = Kind {
 const LOCAL_NETWORK: Kind = Kind {
     name: "local-network",
     magic: b"acequia-local-network v1\n",
+};
+
+const DNS_FILTER_LOCK: Kind = Kind {
+    name: "dns-filter-lock",
+    magic: b"acequia-dns-filter-lock v1\n",
 };
 
 /// The `on-demand` file: the pairs and the node that held them.

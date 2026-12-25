@@ -40,6 +40,12 @@ pub(crate) enum Changed {
 }
 
 impl Changed {
+    /// The DNS filter lock changed. The log's schema has one kind for
+    /// everything about DNS filtering, and no rule has this id.
+    pub(crate) fn dns_filter_lock(org: OrgId) -> Self {
+        Self::DnsRule(Id::new(org, [0; 16].into()))
+    }
+
     fn kind(self) -> &'static str {
         match self {
             Self::Device(_) => "device",

@@ -24,6 +24,7 @@
 
 mod analytics;
 mod ask;
+mod dns_filter_lock;
 mod dns_lists;
 mod dns_presets;
 mod dns_rules;
@@ -44,6 +45,7 @@ pub use analytics::{
     RESULT_ROWS_MAX, RETENTION_DAYS, RETENTION_DEFAULT, SENSITIVE_RETENTION_MAX, Tier,
 };
 pub use ask::{ASKS_PER_DAY, AskBox, AskState, AskSubject, AskView};
+pub use dns_filter_lock::{DnsFilterLockSpec, DnsFilterLockView};
 pub use dns_lists::{
     DNS_GROUP_LISTS_MAX, DNS_LIST_FILE_MAX, DNS_LIST_NAME_MAX, DNS_LIST_PART_SIZE,
     DNS_LIST_URL_MAX, DNS_LISTS_MAX, DnsGroupFilter, DnsGroupFilterView, DnsListPart,
@@ -894,6 +896,15 @@ pub enum AdminCall {
     /// ([`AdminReply::DnsRulesTelling`]). Any role. It is set through
     /// [`Change::DnsRuleSave`].
     DnsRulesTelling,
+    /// Who may not turn their DNS filter off
+    /// ([`AdminReply::DnsFilterLock`]). Any role.
+    DnsFilterLock,
+    /// Change who may not turn their DNS filter off; answered like
+    /// [`AdminCall::DnsFilterLock`]. Owners.
+    DnsFilterLockSet {
+        /// The whole lock.
+        lock: DnsFilterLockSpec,
+    },
 }
 
 /// Ids to read ([`AdminCall::Resolve`]).
@@ -2206,6 +2217,8 @@ pub enum AdminReply {
     DnsExplanation(Box<DnsExplanation>),
     /// [`AdminCall::DnsRulesTelling`].
     DnsRulesTelling(Vec<DnsRuleId>),
+    /// [`AdminCall::DnsFilterLock`] and [`AdminCall::DnsFilterLockSet`].
+    DnsFilterLock(Box<DnsFilterLockView>),
 }
 
 /// The entries behind the ids of an [`AdminCall::Resolve`].

@@ -62,7 +62,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
-use acequia_core::control::{Approval, PeerEndpoints, Reauthentication, Suspension};
+use acequia_core::control::{Approval, DnsFilterLock, PeerEndpoints, Reauthentication, Suspension};
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, Netmap, OrgId,
     StaticKeypair,
@@ -104,7 +104,7 @@ use acequia_tunnel::error_chain;
 use acequia_tunnel::mesh::Mesh;
 use acequia_tunnel::requests::{Answer, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use acequia_tunnel::state::networks::Standing;
-use acequia_tunnel::state::{DeviceKeys, LocalNetworkFile};
+use acequia_tunnel::state::{DeviceKeys, DnsFilterLockFile, LocalNetworkFile};
 use acequia_tunnel::status::StandingTold;
 use acequia_tunnel::update::Updates;
 use acequia_tunnel::view::ViewChanges;
@@ -339,6 +339,7 @@ impl Daemon {
         if !held_pairs.is_empty() {
             node.mesh.peers_mut().upsert_pairs(held_pairs);
         }
+        node.resume_dns_filter_lock();
         if let Some(held) = node.keep_locked_up(held) {
             tracing::info!(
                 version = held.version.0,
@@ -1549,6 +1550,7 @@ impl<D: DataPlane> Node<D> {
                 self.told.suspension = true;
                 self.shared.set_suspension(state);
             }
+            Event::DnsFilterLock(state) => self.keep_dns_filter(state).await,
             Event::Disconnected(reason) => {
                 let reason = error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
@@ -1791,6 +1793,59 @@ impl<D: DataPlane> Node<D> {
             self.shared.update(|core| core.want_up = true);
         }
         held
+    }
+
+    /// Takes whether the organization keeps the DNS filter on, and turns it
+    /// on when it does and the person had it off.
+    async fn keep_dns_filter(&mut self, lock: DnsFilterLock) {
+        let file = DnsFilterLockFile {
+            locked: lock.locked,
+        };
+        if !self.shared.set_dns_filter_lock(lock) {
+            // Told again by a new session: an administrator of the machine
+            // who turned the filter off since is left alone.
+            return;
+        }
+        if let Err(error) = self.state.save_dns_filter_lock(file) {
+            tracing::warn!(error = %error_chain(&error), "the DNS filter lock is not saved");
+        }
+        if !self.filter_forced_on() {
+            return;
+        }
+        self.refresh_system_dns().await;
+        self.shared.publish_state();
+    }
+
+    /// Turns the DNS filter on when the organization keeps it on and it is
+    /// off; `true` when it was.
+    fn filter_forced_on(&mut self) -> bool {
+        if !self.shared.dns_filter_lock().locked || self.net.accept_dns {
+            return false;
+        }
+        tracing::info!("the organization keeps the DNS filter on; turning it on");
+        self.net.accept_dns = true;
+        if let Err(error) = self.save_network_prefs() {
+            tracing::warn!(%error, "the DNS filter's state is not saved");
+        }
+        let prefs = preferences(&self.net);
+        self.shared.update(|core| core.preferences = prefs);
+        true
+    }
+
+    /// Resumes what the active network's organization last said about the
+    /// DNS filter.
+    pub(super) fn resume_dns_filter_lock(&mut self) {
+        match self.state.dns_filter_lock() {
+            Ok(saved) => {
+                self.shared.set_dns_filter_lock(DnsFilterLock {
+                    locked: saved.unwrap_or_default().locked,
+                });
+                self.filter_forced_on();
+            }
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "the saved DNS filter lock cannot be read");
+            }
+        }
     }
 
     /// Moves every consumer of the effective view by `changes`.

@@ -354,6 +354,15 @@ fn member_dns() {
             "Tu organización lo mantiene encendido",
         ],
     );
+    shoot(
+        "M16b-dns-siempre-activo",
+        member(Some((Tab::Dns, Route::Dns))),
+        |b| b.with_world(|w| w.dns_filter_locked()),
+        &[
+            "No se puede pausar",
+            "Tu organización no permite apagar el filtro.",
+        ],
+    );
     let mut h = Harness::new(member(Some((Tab::Network, Route::Peer(DeviceId(3))))));
     h.runner.scroll((360., 600.), (0., -400.));
     h.settle();

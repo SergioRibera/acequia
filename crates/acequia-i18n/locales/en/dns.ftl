@@ -52,3 +52,4 @@ dns-notice-blocked = Your organization blocks { $domain }
 dns-notice-list = Reason: { $list }.
 dns-notice-ask = Ask to unblock
 dns-allowed-for-you = Allowed for you
+dns-only-the-machine-s-administrator = Your organization does not allow turning the filter off.

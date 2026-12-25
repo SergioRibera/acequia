@@ -6,9 +6,9 @@ use super::{MockWorld, World};
 use crate::backend::BackendError;
 use crate::backend::clock::Clock;
 use crate::backend::types::{
-    AllowedName, DnsExplained, DnsExplainedRule, DnsList, DnsListId, DnsOutcome, DnsRule,
-    DnsRuleForm, DnsRuleId, DnsRuleReach, DnsRuleRole, Effect, GroupId, Schedule, Selector, Target,
-    UserId,
+    AllowedName, DnsExplained, DnsExplainedRule, DnsFilterLockForm, DnsFilterLockInfo, DnsKeptBy,
+    DnsList, DnsListId, DnsOutcome, DnsRule, DnsRuleForm, DnsRuleId, DnsRuleReach, DnsRuleRole,
+    Effect, GroupId, Schedule, Selector, Target, UserId,
 };
 
 /// Wednesday 23 December 2026, 15:00 in La Paz.
@@ -62,6 +62,7 @@ fn group(id: u32, name: &str, people: u32, devices: u32) -> Target {
 pub(super) struct DnsRules {
     rules: Vec<DnsRule>,
     next: u8,
+    lock: DnsFilterLockForm,
 }
 
 impl Default for DnsRules {
@@ -135,7 +136,11 @@ impl Default for DnsRules {
             .zip(seeds)
             .map(|(n, form)| seen(id(n), form))
             .collect();
-        Self { rules, next: 7 }
+        Self {
+            rules,
+            next: 7,
+            lock: DnsFilterLockForm::default(),
+        }
     }
 }
 
@@ -216,6 +221,41 @@ impl World {
             .filter(|rule| rule.form.lists.contains(&list))
             .map(|rule| (rule.id, rule.form.name.clone()))
             .collect()
+    }
+
+    pub(super) fn dns_filter_lock(&self) -> DnsFilterLockInfo {
+        let form = self.dns_rules.lock.clone();
+        let count = |of: fn(&Target) -> u32| form.who.any_of.iter().map(of).sum();
+        DnsFilterLockInfo {
+            people: count(|target| match target {
+                Target::Group { people, .. } => *people,
+                Target::User { .. } => 1,
+                _ => 0,
+            }),
+            devices: count(|target| match target {
+                Target::Org { devices, .. }
+                | Target::Group { devices, .. }
+                | Target::User { devices, .. } => *devices,
+                _ => 1,
+            }),
+            form,
+        }
+    }
+
+    /// The viewer is only reached through the whole organization.
+    pub(super) fn set_dns_filter_lock(&mut self, form: DnsFilterLockForm) -> DnsFilterLockInfo {
+        let locked = form.enabled
+            && form
+                .who
+                .any_of
+                .iter()
+                .any(|target| matches!(target, Target::Org { .. }));
+        self.dns_rules.lock = form;
+        self.status.dns_filter_locked = locked;
+        self.dns.enabled |= locked;
+        self.status.dns_active = self.dns.enabled;
+        self.dns.kept_on = locked.then_some(DnsKeptBy::Filter);
+        self.dns_filter_lock()
     }
 
     pub(super) fn dns_rule_reach(&self, form: DnsRuleForm) -> DnsRuleReach {
@@ -351,6 +391,11 @@ impl MockWorld<'_> {
     #[must_use]
     pub fn dns_rules(&self) -> Vec<DnsRule> {
         self.0.dns_rules()
+    }
+
+    #[must_use]
+    pub fn dns_filter_lock(&self) -> DnsFilterLockInfo {
+        self.0.dns_filter_lock()
     }
 
     /// No rules yet.

@@ -1245,6 +1245,78 @@ async fn a_locked_connection_is_turned_off_by_administrators_only() {
     daemon.shutdown().await;
 }
 
+/// Held by an organization that keeps the DNS filter on, the filter comes
+/// up on and only administrators turn it off; the connection is the
+/// operator's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_dns_filter_is_turned_off_by_administrators_only() {
+    use acequia_core::control::DnsFilterLock;
+    use acequia_tunnel::state::DnsFilterLockFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let alice = Caller::new(&UserId::from_uid(4242), false);
+    let root = Caller::new(&UserId::from_uid(0), true);
+    seed_network(dir.path(), Some(&alice));
+    let start = || async {
+        Daemon::start(
+            settings(dir.path()),
+            LoopbackHub::default(),
+            Arc::new(LogRing::default()),
+        )
+        .await
+        .unwrap()
+    };
+
+    // Free, its person turns it off.
+    let daemon = start().await;
+    assert_eq!(
+        ask(&daemon, &alice, Request::DnsFilterLock).await,
+        Ok(Reply::DnsFilterLock(DnsFilterLock { locked: false }))
+    );
+    assert_eq!(
+        ask(&daemon, &alice, accept_dns(false)).await,
+        Ok(Reply::Done)
+    );
+    daemon.shutdown().await;
+
+    let state = StateDir::from(settings(dir.path()).state_dir);
+    let store = NetworkStore::of(&state);
+    let network = store.network(store.active().unwrap().unwrap());
+    network
+        .save_dns_filter_lock(DnsFilterLockFile { locked: true })
+        .unwrap();
+    let daemon = start().await;
+    assert_eq!(
+        ask(&daemon, &alice, Request::DnsFilterLock).await,
+        Ok(Reply::DnsFilterLock(DnsFilterLock { locked: true }))
+    );
+    assert!(status_of(&daemon).await.preferences.accept_dns);
+    assert_eq!(
+        ask(&daemon, &alice, accept_dns(false)).await,
+        Err(IpcError::Locked(LockedAction::SystemDns))
+    );
+    assert_eq!(
+        ask(&daemon, &alice, accept_dns(true)).await,
+        Ok(Reply::Done)
+    );
+    // The connection has its own lock.
+    assert_eq!(ask(&daemon, &alice, Request::Down).await, Ok(Reply::Done));
+
+    assert_eq!(
+        ask(&daemon, &root, accept_dns(false)).await,
+        Ok(Reply::Done)
+    );
+    assert!(!status_of(&daemon).await.preferences.accept_dns);
+
+    // Leaving the network leaves its lock.
+    assert_eq!(ask(&daemon, &root, Request::Logout).await, Ok(Reply::Done));
+    assert_eq!(
+        ask(&daemon, &alice, Request::DnsFilterLock).await,
+        Ok(Reply::DnsFilterLock(DnsFilterLock { locked: false }))
+    );
+    daemon.shutdown().await;
+}
+
 /// The names the DNS filter blocked reveal what the person browses: only
 /// administrators and the operator read, clear or stop them, and they
 /// survive restarts in the active network's directory.

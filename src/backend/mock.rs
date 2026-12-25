@@ -56,8 +56,8 @@ use crate::backend::types::{
     Secret, Token, TokenCall, TokenId, Tokens, Webhook, WebhookId,
 };
 use crate::backend::types::{
-    DnsExplained, DnsList, DnsListId, DnsListSpec, DnsRule, DnsRuleForm, DnsRuleId, DnsRuleReach,
-    PickedText,
+    DnsExplained, DnsFilterLockForm, DnsFilterLockInfo, DnsKeptBy, DnsList, DnsListId, DnsListSpec,
+    DnsRule, DnsRuleForm, DnsRuleId, DnsRuleReach, PickedText,
 };
 
 /// Starting state of the mock, one per family of boards.
@@ -1243,6 +1243,7 @@ impl World {
             locked: false,
             reauthentication: Reauthentication::default(),
             suspended: false,
+            dns_filter_locked: false,
         };
 
         Self {
@@ -1252,7 +1253,7 @@ impl World {
             local_network: true,
             dns: DnsInfo {
                 enabled: true,
-                enforced: false,
+                kept_on: None,
                 policy_group: "devs".into(),
                 lists: 3,
                 blocked_day: 128,
@@ -1934,7 +1935,7 @@ impl Backend for MockBackend {
 
     fn set_dns_enabled(&self, enabled: bool) -> Pending<()> {
         self.change(move |w| {
-            if w.dns.enforced {
+            if w.dns.kept_on.is_some() {
                 return Err(BackendError::Refused(
                     "tu organización exige el filtro".into(),
                 ));
@@ -3509,6 +3510,12 @@ impl Backend for MockBackend {
             Ok(submitted)
         })
     }
+    fn dns_filter_lock(&self) -> Pending<DnsFilterLockInfo> {
+        self.read(World::dns_filter_lock)
+    }
+    fn set_dns_filter_lock(&self, lock: DnsFilterLockForm) -> Pending<DnsFilterLockInfo> {
+        self.reply(move |w| Ok(w.set_dns_filter_lock(lock)))
+    }
     fn delete_dns_rule(&self, id: DnsRuleId) -> Pending<Submitted> {
         self.reply(move |w| {
             let submitted = w.applied();
@@ -3921,7 +3928,16 @@ impl MockWorld<'_> {
         self.0.status.exit_node = self.0.exit_choices.get(index).cloned();
     }
     pub const fn dns_enforced(&mut self, enforced: bool) {
-        self.0.dns.enforced = enforced;
+        self.0.dns.kept_on = if enforced {
+            Some(DnsKeptBy::Connection)
+        } else {
+            None
+        };
+    }
+    /// "Nadie puede apagar el filtro" reaches this device.
+    pub const fn dns_filter_locked(&mut self) {
+        self.0.dns.kept_on = Some(DnsKeptBy::Filter);
+        self.0.status.dns_filter_locked = true;
     }
     /// Nothing blocked yet.
     pub fn dns_history_empty(&mut self) {

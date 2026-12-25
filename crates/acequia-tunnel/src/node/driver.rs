@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use acequia_core::control::admin::{AdminCall, AdminEvent, AdminReply, Notice};
 use acequia_core::control::{
-    Approval, Incoming, LookupKey, OnDemandPeer, PeerEndpoints, Reauthentication, Suspension,
+    Approval, DnsFilterLock, Incoming, LookupKey, OnDemandPeer, PeerEndpoints, Reauthentication,
+    Suspension,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, DevicePublicKey, OrgDomain, OrgId,
@@ -40,7 +41,7 @@ use crate::mesh::Mesh;
 use crate::posture::{PostureProbe, report_posture};
 use crate::requests::{Answer, Connected, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
-use crate::state::{DeviceKeys, Identity, StateDir};
+use crate::state::{DeviceKeys, DnsFilterLockFile, Identity, StateDir};
 use crate::status::{Core, DnsCore, EventSink, Shared, StandingTold, self_device};
 use crate::view::ViewChanges;
 
@@ -392,6 +393,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             admin_calls: JoinSet::new(),
         };
         driver.publish_networks();
+        driver.resume_dns_filter_lock();
         driver.load_held();
         driver.follow_dns_history();
         Ok(driver)
@@ -655,6 +657,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::DnsHistory(_)
             | Request::DnsLists
             | Request::DnsRules
+            | Request::DnsFilterLock
             | Request::ClearDnsHistory
             | Request::RecordDnsHistory { .. }
             | Request::AnalyticsPreview
@@ -1199,6 +1202,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
                 self.told.suspension = true;
                 self.shared.set_suspension(state);
             }
+            Event::DnsFilterLock(state) => self.keep_dns_filter(state),
             Event::Disconnected(reason) => {
                 let reason = crate::error_chain(&reason);
                 tracing::info!(%reason, "control session disconnected; reconnecting");
@@ -1700,6 +1704,59 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         let addresses = upstreams.addresses().to_vec();
         self.mesh.resolver().set_upstreams(upstreams);
         self.shared.update(|core| core.dns.upstreams = addresses);
+    }
+
+    /// Takes whether the organization keeps the DNS filter on, and turns it
+    /// on when it does and the person had it off.
+    fn keep_dns_filter(&mut self, lock: DnsFilterLock) {
+        let file = DnsFilterLockFile {
+            locked: lock.locked,
+        };
+        if !self.shared.set_dns_filter_lock(lock) {
+            // Told again by a new session: an administrator of the machine
+            // who turned the filter off since is left alone.
+            return;
+        }
+        if let Err(error) = self.state.save_dns_filter_lock(file) {
+            tracing::warn!(%error, "the DNS filter lock is not saved");
+        }
+        if !self.filter_forced_on() {
+            return;
+        }
+        self.apply_upstreams();
+        self.shared.publish_state();
+    }
+
+    /// Turns the DNS filter on when the organization keeps it on and it is
+    /// off; `true` when it was.
+    fn filter_forced_on(&mut self) -> bool {
+        if !self.shared.dns_filter_lock().locked || self.net.accept_dns {
+            return false;
+        }
+        tracing::info!("the organization keeps the DNS filter on; turning it on");
+        self.net.accept_dns = true;
+        if let Err(error) = self.save_network_prefs() {
+            tracing::warn!(%error, "the DNS filter's state is not saved");
+        }
+        let prefs = preferences(&self.net);
+        self.shared.update(|core| core.preferences = prefs);
+        true
+    }
+
+    /// Resumes what the active network's organization last said about the
+    /// DNS filter.
+    fn resume_dns_filter_lock(&mut self) {
+        match self.state.dns_filter_lock() {
+            Ok(saved) => {
+                self.shared.set_dns_filter_lock(DnsFilterLock {
+                    locked: saved.unwrap_or_default().locked,
+                });
+                self.filter_forced_on();
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the saved DNS filter lock cannot be read");
+            }
+        }
     }
 
     async fn network_changed(&mut self, upstreams: Vec<SocketAddr>) {

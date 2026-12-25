@@ -312,6 +312,11 @@ checks its own grant before forwarding.
   and ends itself, on the coordinator's clock. The closest rule wins and,
   between equals, allow. They are not Cedar: Cedar decides pairs of devices,
   and a list of a million names is not one.
+- Owners may keep the filter on for everyone, groups, people or devices, with
+  exceptions. The coordinator tells each node whether it is one of them; the
+  node turns its filter on and refuses to turn it off to anyone but the
+  machine's administrators. It keeps the answer on disk, so it holds before
+  the coordinator is reached.
 - Per-OS integration: systemd-resolved / NetworkManager / resolv.conf, Windows
   NRPT, macOS resolver configuration, mobile VPN DNS settings.
 - Browsers with their own DoH bypass system DNS; the resolver must handle the

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::{
-    EnrollVia, EnrollmentInfo, LoginLinked, LoginProof, LoginRejection, LoginStart, LoginStarted,
-    Reauthentication, Suspension,
+    DnsFilterLock, EnrollVia, EnrollmentInfo, LoginLinked, LoginProof, LoginRejection, LoginStart,
+    LoginStarted, Reauthentication, Suspension,
 };
 use acequia_core::{
     CoordinatorEndpoint, CoordinatorKey, DeviceId, DeviceName, InviteCode, InviteLink, OpenLink,
@@ -213,6 +213,9 @@ pub enum Request {
     DnsLists,
     /// The DNS rules in force on the device now ([`Reply::DnsRules`]).
     DnsRules,
+    /// Whether the organization keeps the DNS filter on
+    /// ([`Reply::DnsFilterLock`]).
+    DnsFilterLock,
 }
 
 impl Request {
@@ -234,7 +237,8 @@ impl Request {
             | Self::Updates
             | Self::Reauthentication
             | Self::Suspension
-            | Self::LocalNetwork => Access::Read,
+            | Self::LocalNetwork
+            | Self::DnsFilterLock => Access::Read,
             Self::Login(_)
             | Self::Join(_)
             | Self::Enrollment(_)
@@ -345,6 +349,7 @@ impl Request {
             Self::SetLocalNetwork { .. } => "set-local-network",
             Self::DnsLists => "dns-lists",
             Self::DnsRules => "dns-rules",
+            Self::DnsFilterLock => "dns-filter-lock",
         }
     }
 }
@@ -832,6 +837,8 @@ pub enum Reply {
     DnsLists(Vec<crate::dns_history::DnsListInfo>),
     /// For [`Request::DnsRules`].
     DnsRules(Vec<crate::dns_history::DnsRuleInfo>),
+    /// For [`Request::DnsFilterLock`].
+    DnsFilterLock(DnsFilterLock),
 }
 
 /// The network the device is connected to while an exit node is in use:
@@ -1073,9 +1080,10 @@ pub enum IpcError {
     /// A saved-network request was refused.
     #[error(transparent)]
     Network(NetworkError),
-    /// The organization keeps this connection on ([`Status::locked`]):
+    /// The organization keeps this connection on ([`Status::locked`]), or
+    /// the DNS filter ([`Request::DnsFilterLock`]):
     /// only the machine's administrators may do this.
-    #[error("your organization keeps this connection on: {0} is not allowed")]
+    #[error("your organization does not allow it: {0}")]
     Locked(LockedAction),
     /// The request is a variant this service does not know: the app or
     /// the command line is newer than the service (docs/compatibility.md).
@@ -1478,7 +1486,8 @@ impl Topics {
             | Event::AnalyticsChanged(_)
             | Event::UpdatesChanged(_)
             | Event::Reauthentication(_)
-            | Event::Suspension(_) => self.state,
+            | Event::Suspension(_)
+            | Event::DnsFilterLock(_) => self.state,
             Event::Peers { .. } => self.peers,
             Event::Notice(_) | Event::NameBlocked(_) => self.notices,
             Event::Posture(_) => self.posture,
@@ -1534,6 +1543,9 @@ pub enum Event {
     /// A list that tells people blocked a name on this device. Sent to
     /// notice subscribers ([`Access::Account`]).
     NameBlocked(Box<crate::dns_history::BlockedByList>),
+    /// The active network's organization keeps the DNS filter on, or no
+    /// longer does. Sent to state subscribers.
+    DnsFilterLock(DnsFilterLock),
 }
 
 #[cfg(test)]

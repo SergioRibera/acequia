@@ -22,7 +22,8 @@ use acequia_core::golden::{self, Form};
 use acequia_core::{DeviceId, Netmap, OrgId, StaticKeypair};
 use acequia_tunnel::state::networks::{NetworkStore, SavedNetwork};
 use acequia_tunnel::state::{
-    AnalyticsFile, DnsHistoryFile, Identity, LocalNetworkFile, StateDir, StateError, UpdateFile,
+    AnalyticsFile, DnsFilterLockFile, DnsHistoryFile, Identity, LocalNetworkFile, StateDir,
+    StateError, UpdateFile,
 };
 use serde::de::DeserializeOwned;
 
@@ -231,6 +232,20 @@ fn local_network_files() {
 }
 
 #[test]
+fn dns_filter_lock_files() {
+    check_file::<DnsFilterLockFile>(
+        "dns_filter_lock.hex",
+        "State file `dns-filter-lock` (acequia-dns-filter-lock v1).",
+        "dns-filter-lock",
+        |state, lock| state.save_dns_filter_lock(*lock).unwrap(),
+        |state, _| {
+            let lock = state.dns_filter_lock()?.unwrap_or_default();
+            state.save_dns_filter_lock(lock)
+        },
+    );
+}
+
+#[test]
 fn network_index_files() {
     check_file::<Vec<SavedNetwork>>(
         "networks_index.hex",
@@ -411,6 +426,21 @@ fn a_newer_local_network_choice_is_left_untouched() {
         "local-network",
         "acequia-local-network v9",
         &|state: &StateDir| state.save_local_network(LocalNetworkFile::default()),
+    );
+}
+
+/// So is whether the organization keeps the DNS filter on.
+#[test]
+fn a_newer_dns_filter_lock_is_left_untouched() {
+    check(
+        "dns-filter-lock",
+        "acequia-dns-filter-lock v9",
+        &|state: &StateDir| state.dns_filter_lock().map(drop),
+    );
+    check(
+        "dns-filter-lock",
+        "acequia-dns-filter-lock v9",
+        &|state: &StateDir| state.save_dns_filter_lock(DnsFilterLockFile::default()),
     );
 }
 

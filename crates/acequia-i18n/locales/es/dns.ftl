@@ -52,3 +52,4 @@ dns-notice-blocked = { $domain } está bloqueado por tu organización
 dns-notice-list = Motivo: { $list }.
 dns-notice-ask = Solicitar desbloqueo
 dns-allowed-for-you = Permitido para vos
+dns-only-the-machine-s-administrator = Tu organización no permite apagar el filtro.

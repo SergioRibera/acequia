@@ -224,3 +224,38 @@ fn the_dns_tab_says_until_when() {
     assert!(h.has("youtube.com"), "{:?}", h.texts());
     assert!(h.has("Hasta el viernes a las 18:00"), "{:?}", h.texts());
 }
+
+/// An owner keeps the filter on for a group, then for everyone.
+#[test]
+fn nobody_turns_the_filter_off() {
+    let mut h = admin(Route::DnsAdmin);
+    h.reveal("Filtro siempre activo");
+    h.click("Filtro siempre activo");
+    h.click_toggle_of("Nadie puede apagar el filtro");
+    h.click("Guardar");
+    assert!(h.has("Elegí a quién se aplica."), "{:?}", h.texts());
+    h.click("Agregar");
+    h.click("devs");
+    h.click_part("Listo, 1");
+    h.click("Guardar");
+    assert!(h.has("El filtro queda siempre activo"), "{:?}", h.texts());
+    h.reveal("Filtro siempre activo");
+    assert!(h.has("Sí"), "{:?}", h.texts());
+
+    // It opens as it was saved.
+    h.click("Filtro siempre activo");
+    assert!(h.has("devs"), "{:?}", h.texts());
+}
+
+/// Whoever is not an owner reads it.
+#[test]
+fn only_owners_change_the_filter_lock() {
+    let mut h = Harness::new(at(Scenario::Auditor, Route::DnsFilterLock));
+    assert!(h.has("Solo lectura"), "{:?}", h.texts());
+    assert!(!h.has("Guardar"), "{:?}", h.texts());
+    h.click_toggle_of("Nadie puede apagar el filtro");
+    let mut on = true;
+    h.backend
+        .with_world(|w| on = w.dns_filter_lock().form.enabled);
+    assert!(!on);
+}

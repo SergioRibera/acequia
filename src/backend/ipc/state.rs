@@ -12,7 +12,7 @@ use acequia_core::control::admin::{
     DeviceView, DirectoryCounts, DirectoryEntries, DirectoryRefs, ExitNodeView, GroupEntry,
     GroupView, RESOLVE_MAX, Role, RoleMember, UserView, WhoAmI,
 };
-use acequia_core::control::{Reauthentication, Suspension};
+use acequia_core::control::{DnsFilterLock, Reauthentication, Suspension};
 use acequia_core::{ChangeRequestId, ClientVersion, InviteId, RuleId, ShareId};
 
 use crate::backend::types::{self as app, AdminRoles};
@@ -342,6 +342,7 @@ pub(super) struct StatusExtras {
     pub(super) blocked_day: Option<u32>,
     pub(super) reauthentication: Reauthentication,
     pub(super) suspension: Suspension,
+    pub(super) dns_filter_lock: DnsFilterLock,
 }
 
 /// Everything the backend shares between calls and its event threads.
@@ -415,6 +416,9 @@ impl Context {
     }
     pub(super) fn set_suspension(&self, state: Suspension) {
         lock(&self.extras).suspension = state;
+    }
+    pub(super) fn set_dns_filter_lock(&self, state: DnsFilterLock) {
+        lock(&self.extras).dns_filter_lock = state;
     }
     /// What to tell the person about being suspended, once when they are
     /// and once when they no longer are.

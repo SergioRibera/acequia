@@ -168,6 +168,11 @@ pub fn screen(route: &Route) -> Element {
             scope: rules::PickFor::Dns { except },
         }
         .into_element(),
+        Route::DnsFilterLock => dns_rules::DnsFilterLockScreen.into_element(),
+        Route::PickDnsLockWho { except } => rules::PickTargetScreen {
+            scope: rules::PickFor::DnsLock { except },
+        }
+        .into_element(),
         Route::PickDnsPerson => rules::PickTargetScreen {
             scope: rules::PickFor::DnsPerson,
         }

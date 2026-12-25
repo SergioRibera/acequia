@@ -3,9 +3,11 @@
 //! the submodules.
 
 mod explain;
+mod lock;
 mod pickers;
 
 pub use explain::*;
+pub use lock::*;
 pub use pickers::*;
 
 use acequia_i18n::t;
@@ -16,8 +18,8 @@ use super::rules::opening_text;
 use super::{loaded, page};
 use crate::backend::clock::{Clock, describe_schedule};
 use crate::backend::{
-    DNS_RULE_NAME_MAX, DnsExplained, DnsList, DnsRule, DnsRuleForm, DnsRuleId, DnsRuleReach,
-    Effect, Field, FieldError, Target,
+    DNS_RULE_NAME_MAX, DnsExplained, DnsFilterLockForm, DnsList, DnsRule, DnsRuleForm, DnsRuleId,
+    DnsRuleReach, Effect, Field, FieldError, Selector, Target,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -44,6 +46,8 @@ pub struct DnsDraft {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Drafts {
     pub rule: State<DnsDraft>,
+    /// The filter lock being changed; `None` until its screen reads it.
+    pub lock: State<Option<DnsFilterLockForm>>,
     pub name: State<String>,
     /// "¿Por qué se bloquea?": about whom, which name, and the answer.
     pub about: State<Option<Target>>,
@@ -56,6 +60,7 @@ impl Drafts {
     pub fn create() -> Self {
         Self {
             rule: State::create(DnsDraft::default()),
+            lock: State::create(None),
             name: State::create(String::new()),
             about: State::create(None),
             domain: State::create(String::new()),
@@ -199,6 +204,7 @@ impl Component for DnsAdminScreen {
         let backend = use_backend();
         let rules = use_load(|b| b.dns_rules());
         let lists = use_load(|b| b.dns_lists());
+        let lock = use_load(|b| b.dns_filter_lock());
         let editor = can_edit(store);
         let new_rule = move || {
             store.dns.start(DnsRuleForm::default());
@@ -222,6 +228,27 @@ impl Component for DnsAdminScreen {
                 rows(
                     p,
                     vec![
+                        {
+                            let row = NavRow::new(IconName::Lock, t!("dns-lock-short")).on_press(
+                                move || {
+                                    let mut draft = store.dns.lock;
+                                    draft.set(None);
+                                    store.go(Route::DnsFilterLock);
+                                },
+                            );
+                            match lock.state.read().ready() {
+                                Some(lock) => row.trailing(Trailing::Value(
+                                    if lock.form.enabled {
+                                        t!("dns-lock-on")
+                                    } else {
+                                        t!("dns-lock-off")
+                                    }
+                                    .to_owned(),
+                                )),
+                                None => row,
+                            }
+                            .into_element()
+                        },
                         NavRow::new(IconName::Filter, t!("dns-lists-title"))
                             .trailing(Trailing::Value(count.to_string()))
                             .on_press(move || store.go(Route::DnsLists))
@@ -505,7 +532,17 @@ impl Component for DnsRuleScreen {
                 .placeholder(t!("dns-rules-name-example"))
                 .error(error_for(&errors, Field::Name))
                 .into_element(),
-            who_field(rule, error_for(&errors, Field::Who), store, p),
+            who_field(
+                &rule.who,
+                error_for(&errors, Field::Who),
+                |except| Route::PickDnsWho { except },
+                OnSelect::new(move |i| {
+                    let mut draft = store.dns.rule;
+                    draft.write().rule.who.remove(i);
+                }),
+                store,
+                p,
+            ),
         ];
         let what = error_for(&errors, Field::Domains);
         let named = list_names(rule, &known);
@@ -749,16 +786,20 @@ impl Component for DnsRuleScreen {
 }
 
 /// "A quién" with its exceptions.
-fn who_field(rule: &DnsRuleForm, error: Option<String>, store: Store, p: Palette) -> Element {
-    let mut draft = store.dns.rule;
-    let chips = rule
-        .who
+fn who_field(
+    who: &Selector,
+    error: Option<String>,
+    pick: fn(bool) -> Route,
+    on_remove: OnSelect,
+    store: Store,
+    p: Palette,
+) -> Element {
+    let chips = who
         .any_of
         .iter()
         .map(|target| (target.clone(), false))
-        .chain(rule.who.except.iter().map(|target| (target.clone(), true)))
+        .chain(who.except.iter().map(|target| (target.clone(), true)))
         .collect();
-    let chosen = rule.who.any_of.len();
     rect()
         .width(Size::fill())
         .spacing(6.)
@@ -771,21 +812,14 @@ fn who_field(rule: &DnsRuleForm, error: Option<String>, store: Store, p: Palette
                 .child(line(t!("dns-rules-who"), 13., 500, p.ink_muted).width(Size::flex(1.)))
                 .child(AddLink {
                     label: t!("rules-except").into(),
-                    on_press: Action::new(move || store.go(Route::PickDnsWho { except: true })),
+                    on_press: Action::new(move || store.go(pick(true))),
                 }),
         )
         .child(ChipField {
             chips,
             error: error.is_some(),
-            on_add: Action::new(move || store.go(Route::PickDnsWho { except: false })),
-            on_remove: Some(OnSelect::new(move |i| {
-                let mut draft = draft.write();
-                if i < chosen {
-                    draft.rule.who.any_of.remove(i);
-                } else {
-                    draft.rule.who.except.remove(i - chosen);
-                }
-            })),
+            on_add: Action::new(move || store.go(pick(false))),
+            on_remove: Some(on_remove),
         })
         .map(error, |r, error| r.child(FieldMessage::error(error)))
         .into_element()
@@ -793,10 +827,20 @@ fn who_field(rule: &DnsRuleForm, error: Option<String>, store: Store, p: Palette
 
 /// Whom a rule is for, in numbers, and which rules it beats.
 fn reach(who: &[Target]) -> String {
-    let everyone = who.iter().any(|t| matches!(t, Target::Org { .. }));
     let personal = who
         .iter()
         .all(|t| matches!(t, Target::User { .. } | Target::Device { .. }));
+    let wins = if personal {
+        t!("dns-rules-personal-wins")
+    } else {
+        t!("dns-rules-personal-beats-it")
+    };
+    format!("{} {wins}", reaches(who))
+}
+
+/// How many people and devices `who` names.
+fn reaches(who: &[Target]) -> String {
+    let everyone = who.iter().any(|t| matches!(t, Target::Org { .. }));
     let people: u32 = who
         .iter()
         .map(|t| match t {
@@ -814,7 +858,7 @@ fn reach(who: &[Target]) -> String {
         })
         .sum();
     let devices = t!("count-devices", count = devices);
-    let reaches = if everyone {
+    if everyone {
         t!("dns-rules-reaches-everyone").to_owned()
     } else if people == 0 {
         t!("dns-rules-reaches", what = devices)
@@ -824,13 +868,7 @@ fn reach(who: &[Target]) -> String {
             people = t!("count-people", count = people),
             devices = devices
         )
-    };
-    let wins = if personal {
-        t!("dns-rules-personal-wins")
-    } else {
-        t!("dns-rules-personal-beats-it")
-    };
-    format!("{reaches} {wins}")
+    }
 }
 
 fn changes(reach: DnsRuleReach) -> String {

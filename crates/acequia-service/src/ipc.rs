@@ -204,12 +204,11 @@ impl IpcHandler {
             self.denials.log(caller, request.name());
             return Err(IpcError::Denied);
         }
-        // The organization keeps the connection on: nobody but the
+        // The organization keeps the connection or the DNS filter on: nobody but the
         // machine's administrators turns it off (root can always stop the
         // service itself; that is the OS's trust boundary).
         if !caller.is_admin()
-            && self.shared.locked()
-            && let Some(action) = request.locked_action(self.shared.networks().active)
+            && let Some(action) = self.shared.refuses(&request)
         {
             self.denials.log(caller, request.name());
             return Err(IpcError::Locked(action));
@@ -268,6 +267,7 @@ impl IpcHandler {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
             Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
+            Request::DnsFilterLock => Ok(Reply::DnsFilterLock(self.shared.dns_filter_lock())),
             Request::LocalNetwork => Ok(Reply::LocalNetwork(LocalNetwork {
                 allowed: self.shared.local_network(),
                 adjustable: true,

@@ -217,6 +217,8 @@ pub struct Status {
     /// This device's person is suspended: it stays registered and outside
     /// the network until an administrator restores their access.
     pub suspended: bool,
+    /// The organization keeps the DNS filter on.
+    pub dns_filter_locked: bool,
 }
 
 /// How often devices prove their person again, as owners set it, and the
@@ -283,11 +285,22 @@ pub struct ExitChoice {
     pub path: PeerPath,
 }
 
+/// What keeps the DNS filter on against its person's will.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DnsKeptBy {
+    /// The connection lock.
+    Connection,
+    /// "Nadie puede apagar el filtro".
+    Filter,
+}
+
 /// The DNS tab.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DnsInfo {
     pub enabled: bool,
-    pub enforced: bool,
+    /// The organization keeps it on, and how; `None` when the person may
+    /// turn it off.
+    pub kept_on: Option<DnsKeptBy>,
     pub policy_group: String,
     pub lists: u32,
     /// Blocked in the last 24 hours.
@@ -934,6 +947,17 @@ pub enum PickScope {
 pub struct Selector {
     pub any_of: Vec<Target>,
     pub except: Vec<Target>,
+}
+
+impl Selector {
+    /// Takes one out, counting the exceptions after everyone else.
+    pub fn remove(&mut self, index: usize) {
+        if index < self.any_of.len() {
+            self.any_of.remove(index);
+        } else if index - self.any_of.len() < self.except.len() {
+            self.except.remove(index - self.any_of.len());
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

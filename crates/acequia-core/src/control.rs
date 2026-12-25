@@ -27,6 +27,7 @@ pub mod analytics;
 mod chunk;
 mod codec;
 mod device_keys;
+mod dns_filter_lock;
 mod dns_lists;
 pub mod login;
 mod on_demand;
@@ -43,6 +44,7 @@ pub use chunk::{CHUNK_SIZE, NetmapChunk, NetmapPayload, PayloadError, TransferId
 pub use codec::{DecodeError, EncodeError, Envelope, Message, decode_value, encode_value};
 
 pub use device_keys::{NextDeviceKey, NextDeviceKeyAnswer, RotateDeviceKey};
+pub use dns_filter_lock::DnsFilterLock;
 pub use dns_lists::{DnsLevel, DnsListNote, DnsLists, DnsRule, DnsRules, DnsTelling};
 pub use login::{
     AppState, Enroll, EnrollVia, EnrollmentInfo, EnrollmentMode, LoginCall, LoginCode, LoginLinked,
@@ -266,6 +268,9 @@ pub enum ServerMessage {
     /// the person when they block a name; rules without this message
     /// before them tell nothing. Older nodes skip it.
     DnsTelling(DnsTelling),
+    /// Whether the person may turn the DNS filter off. Older nodes skip it
+    /// and let them.
+    DnsFilterLock(DnsFilterLock),
 }
 
 /// The transport key the coordinators move to

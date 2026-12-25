@@ -1548,6 +1548,70 @@ async fn a_locked_phone_refuses_to_turn_off() {
     control.stop().await;
 }
 
+/// Sets for whom the DNS filter stays on, as the server's operator.
+async fn lock_filter(control: &Control, device: DeviceId, enabled: bool) {
+    use acequia_core::control::admin::{DnsFilterLockSpec, Selector, Target};
+
+    let lock = DnsFilterLockSpec {
+        enabled,
+        who: Selector {
+            any_of: vec![Target::Device(device)],
+            except: Vec::new(),
+        },
+    };
+    control
+        .admin
+        .operator_view(AdminCall::DnsFilterLockSet { lock })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_filter_turns_on_and_stays_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path()).await;
+    let hub = LoopbackHub::default();
+    let phone = Phone::start(&control, &hub, "phone-a", false).await;
+    let device = phone.device().await;
+    phone
+        .status_until("connected", |s| s.session == SessionState::Connected)
+        .await;
+    let turn = |on| {
+        Request::SetPreferences(PreferencesUpdate {
+            accept_dns: Some(on),
+            exit_node: None,
+        })
+    };
+    assert_eq!(phone.ask(turn(false)).await, Ok(Reply::Done));
+    assert!(!phone.status().await.preferences.accept_dns);
+
+    // It reaches the phone while it is connected, and turns the filter on.
+    lock_filter(&control, device, true).await;
+    phone
+        .status_until("filter on", |s| s.preferences.accept_dns)
+        .await;
+    assert_eq!(
+        phone.ask(turn(false)).await,
+        Err(IpcError::Locked(acequia_ipc::LockedAction::SystemDns))
+    );
+    // Only the filter is kept on.
+    assert_eq!(phone.node.set_up(false).await, Ok(()));
+    assert_eq!(phone.node.set_up(true).await, Ok(()));
+    phone
+        .status_until("connected again", |s| s.session == SessionState::Connected)
+        .await;
+
+    lock_filter(&control, device, false).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while phone.ask(turn(false)).await != Ok(Reply::Done) {
+        assert!(std::time::Instant::now() < deadline, "never released");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    phone.node.stop().await;
+    control.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[expect(
     clippy::too_many_lines,

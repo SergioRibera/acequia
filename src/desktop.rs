@@ -282,6 +282,7 @@ fn menu(
         ref domain,
         dns,
         locked,
+        dns_locked,
     } = *shown;
     let header = match state {
         TrayState::Connected => {
@@ -315,7 +316,7 @@ fn menu(
         .shortcut("CmdOrCtrl+D")
         .item(TrayAction::ExitNode, t!("app-exit-node"))
         .check(TrayAction::Dns, t!("app-dns-filter-on"), dns)
-        .enabled(!(locked && dns))
+        .enabled(!((locked || dns_locked) && dns))
         .submenu(t!("app-network"), |m| {
             m.each(networks.iter().cloned(), |m, network| {
                 m.check(
@@ -349,6 +350,8 @@ struct TrayView {
     dns: bool,
     /// The organization keeps the connection on.
     locked: bool,
+    /// The organization keeps the DNS filter on.
+    dns_locked: bool,
 }
 
 /// State of the service as the tray shows it.
@@ -373,6 +376,11 @@ fn tray_state(client: &Client) -> TrayView {
                 domain,
                 dns: s.preferences.accept_dns,
                 locked: s.locked,
+                // An older service knows no such lock.
+                dns_locked: matches!(
+                    client.request(&Request::DnsFilterLock),
+                    Ok(Reply::DnsFilterLock(state)) if state.locked
+                ),
             }
         }
         _ => TrayView {
@@ -380,6 +388,7 @@ fn tray_state(client: &Client) -> TrayView {
             domain: String::new(),
             dns: false,
             locked: false,
+            dns_locked: false,
         },
     }
 }
@@ -502,6 +511,7 @@ fn watch_service(handle: istmo_tray::TrayHandle<TrayAction>) {
                             Ok(
                                 Some(
                                     Event::State(_)
+                                    | Event::DnsFilterLock(_)
                                     | Event::NetworksChanged(_)
                                     | Event::NetworkSwitched { .. },
                                 )

@@ -584,14 +584,13 @@ impl TunnelNode {
             .await
     }
 
-    /// Refuses what would turn the connection off while the organization
-    /// keeps it on: a phone has no administrator to let through, so it is
+    /// Refuses what would turn the connection or the DNS filter off while
+    /// the organization keeps it on: a phone has no administrator to let through, so it is
     /// refused to everyone.
     fn refuse_locked(&self, request: &Request) -> Result<(), IpcError> {
-        match request.locked_action(self.shared.networks().active) {
-            Some(action) if self.shared.locked() => Err(IpcError::Locked(action)),
-            Some(_) | None => Ok(()),
-        }
+        self.shared
+            .refuses(request)
+            .map_or(Ok(()), |action| Err(IpcError::Locked(action)))
     }
 
     /// Whether the organization keeps this connection on.
@@ -691,6 +690,7 @@ impl TunnelNode {
                 Ok(Reply::Reauthentication(self.shared.reauthentication()))
             }
             Request::Suspension => Ok(Reply::Suspension(self.shared.suspension())),
+            Request::DnsFilterLock => Ok(Reply::DnsFilterLock(self.shared.dns_filter_lock())),
             Request::LocalNetwork => Ok(Reply::LocalNetwork(LocalNetwork {
                 allowed: false,
                 adjustable: false,

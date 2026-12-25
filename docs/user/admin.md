@@ -126,6 +126,17 @@ rule for a person or a device beats one for a group, and that one beats one
 for everyone. Between two as close, the one that allows wins. (Access rules
 are the other way round: there, a block always wins.)
 
+**Filter always on** is for owners: the people, groups or devices chosen
+there, or everyone, cannot turn the DNS filter off, and it turns on where it
+was off. They see the switch locked and why. It covers less than it seems:
+
+- On a computer, whoever administers the machine can still turn it off.
+- Disconnecting from the network turns the filter off too. Use the
+  connection lock, in the organization's settings, to keep people connected.
+- A browser with its own encrypted DNS goes around it, unless a rule blocks
+  public encrypted DNS.
+- Devices with a version before 0.1.4 do not apply it.
+
 **Why is it blocked?** takes a person or device and a name, and answers with
 the rule and the list that decide, and the other rules that name it.
 

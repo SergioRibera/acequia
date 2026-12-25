@@ -10,6 +10,7 @@ mod blocklists;
 mod bulk;
 pub(crate) mod convert;
 mod devices;
+mod dns_filter_lock;
 mod dns_lists;
 mod dns_rules;
 mod erase;

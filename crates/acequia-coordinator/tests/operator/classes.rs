@@ -37,6 +37,7 @@ const NOBODY: &str = "
     device_posture: device_id class
     devices: id public_key owner invite next_key
     directory_changes: kind id
+    dns_filter_lock_who: group_id user_id device_id
     dns_list_contents: blake3
     dns_list_parts: blake3
     dns_lists: id format blake3 problem

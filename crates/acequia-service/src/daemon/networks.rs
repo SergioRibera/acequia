@@ -650,6 +650,7 @@ impl<D: DataPlane> Node<D> {
             core.session = SessionState::Idle;
             core.last_error = None;
         });
+        self.resume_dns_filter_lock();
         if held.is_none() && self.tunnel.is_some() {
             // Nothing to address the interface with yet: it comes back
             // with the first netmap.

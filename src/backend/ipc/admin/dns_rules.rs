@@ -6,7 +6,8 @@ use acequia_core::control::admin::{self as core, AdminCall, AdminReply, DnsRuleS
 use super::super::convert::Names;
 use super::{Admin, unexpected, unknown};
 use crate::backend::types::{
-    DnsExplained, DnsExplainedRule, DnsRule, DnsRuleForm, DnsRuleReach, Effect, Submitted, Target,
+    DnsExplained, DnsExplainedRule, DnsFilterLockForm, DnsFilterLockInfo, DnsRule, DnsRuleForm,
+    DnsRuleReach, Effect, Submitted, Target,
 };
 use crate::backend::{BackendError, Pending};
 
@@ -58,6 +59,22 @@ impl Names<'_> {
 }
 
 impl Admin {
+    async fn filter_lock_info(&self, reply: AdminReply) -> Result<DnsFilterLockInfo, BackendError> {
+        let AdminReply::DnsFilterLock(view) = reply else {
+            return Err(unexpected());
+        };
+        Ok(self
+            .names(None, |n| DnsFilterLockInfo {
+                form: DnsFilterLockForm {
+                    enabled: view.lock.enabled,
+                    who: n.selector(&view.lock.who),
+                },
+                people: view.people,
+                devices: view.devices,
+            })
+            .await)
+    }
+
     pub(super) async fn dns_rule_views(&self) -> Result<Vec<core::DnsRuleView>, BackendError> {
         match self.call(AdminCall::DnsRules).await? {
             AdminReply::DnsRules(rules) => Ok(rules),
@@ -124,6 +141,31 @@ pub(in super::super) fn dns_rules(admin: &Admin) -> Pending<Vec<DnsRule>> {
                 .collect()
         })
         .await)
+    })
+}
+
+pub(in super::super) fn dns_filter_lock(admin: &Admin) -> Pending<DnsFilterLockInfo> {
+    admin.run(async |a| {
+        a.directory().await?;
+        let reply = a.call(AdminCall::DnsFilterLock).await?;
+        a.filter_lock_info(reply).await
+    })
+}
+
+pub(in super::super) fn set_dns_filter_lock(
+    admin: &Admin,
+    form: DnsFilterLockForm,
+) -> Pending<DnsFilterLockInfo> {
+    admin.run(async move |a| {
+        a.directory().await?;
+        let org = a.me().await?.device.org();
+        let who = a.names(Some(org), |n| n.selector_back(&form.who)).await;
+        let lock = core::DnsFilterLockSpec {
+            enabled: form.enabled,
+            who,
+        };
+        let reply = a.call(AdminCall::DnsFilterLockSet { lock }).await?;
+        a.filter_lock_info(reply).await
     })
 }
 

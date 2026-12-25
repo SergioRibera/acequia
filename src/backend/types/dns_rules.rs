@@ -69,6 +69,21 @@ pub struct DnsRule {
     pub broken: bool,
 }
 
+/// "Nadie puede apagar el filtro" as it is edited.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DnsFilterLockForm {
+    pub enabled: bool,
+    pub who: Selector,
+}
+
+/// The lock as saved, and how many it is for.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DnsFilterLockInfo {
+    pub form: DnsFilterLockForm,
+    pub people: u32,
+    pub devices: u32,
+}
+
 /// What saving a rule would do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DnsRuleReach {

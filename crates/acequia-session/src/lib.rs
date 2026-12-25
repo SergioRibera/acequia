@@ -81,8 +81,8 @@ use std::time::Duration;
 use acequia_core::control::admin::{AdminCall, AdminError, AdminReply, Notice};
 use acequia_core::control::analytics::{AnalyticsPolicy, AnalyticsReport, HourStamp, RuleTags};
 use acequia_core::control::{
-    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, DnsLists, DnsRules,
-    EncodeError, EnrollVia, Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection,
+    Approval, AuthRejection, ConnectOutcome, ControlError, DecodeError, DnsFilterLock, DnsLists,
+    DnsRules, EncodeError, EnrollVia, Incoming, LoginCall, LoginLinked, LoginProof, LoginRejection,
     LoginReply, LookupKey, OnDemand, OnDemandPeer, PeerEndpoints, Reauthentication, Registration,
     Suspension,
 };
@@ -357,6 +357,9 @@ pub enum Event {
     /// netmap), or no longer is. Assume they are not after every
     /// [`Event::Connected`] until this says otherwise.
     Suspension(Suspension),
+    /// Whether the device's DNS filter stays on, whatever its person wants.
+    /// Sent once after each connection and when it changes.
+    DnsFilterLock(DnsFilterLock),
     /// The connection ended; the session reconnects after a backoff.
     Disconnected(Disconnect),
     /// The session ended for good; no more events follow.

@@ -9,7 +9,7 @@ use super::network::root_header;
 use super::{loaded, page};
 use crate::backend::clock::{Clock, capitalized};
 use crate::backend::{
-    AllowedName, Ask, AskSubject, BlockedBy, BlockedDomain, DnsHistory, DnsInfo, Feature,
+    AllowedName, Ask, AskSubject, BlockedBy, BlockedDomain, DnsHistory, DnsInfo, DnsKeptBy, Feature,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -154,7 +154,7 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
         ..
     } = *ctx;
     let enabled = info.enabled;
-    let enforced = info.enforced;
+    let enforced = info.kept_on.is_some();
     let backend_toggle = backend.clone();
     let subtitle = if enforced {
         vec![t!("dns-required-by-policy").into()]
@@ -233,12 +233,17 @@ fn dns_body(info: &DnsInfo, ctx: &Ctx<'_>) -> Vec<Element> {
         .child(stat(format!("{pct} %"), t!("dns-filtered")));
     let since_start = hint(t!("dns-lookups-and-filtering-since-filter-started"), p);
     let mut out = vec![header.into_element()];
-    if enforced {
+    if let Some(by) = info.kept_on {
         out.push(
             Banner::new(
                 Tone::Info,
                 t!("dns-can-t-pause-it"),
-                t!("dns-your-organization-requires-filter-on-devices"),
+                match by {
+                    DnsKeptBy::Connection => {
+                        t!("dns-your-organization-requires-filter-on-devices")
+                    }
+                    DnsKeptBy::Filter => t!("dns-only-the-machine-s-administrator"),
+                },
             )
             .into_element(),
         );

@@ -296,6 +296,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
                 lock_summary(&settings.connection_lock),
             ),
         ),
+        AdminCall::DnsFilterLockSet { lock } => ("dns.lock.set", filter_lock_summary(lock)),
         AdminCall::WhoAmI
         | AdminCall::MyAccount
         | AdminCall::MyPosture
@@ -327,6 +328,7 @@ fn audited(call: &AdminCall) -> Option<(&'static str, String)> {
         | AdminCall::DnsLists
         | AdminCall::DnsRules
         | AdminCall::DnsRulesTelling
+        | AdminCall::DnsFilterLock
         | AdminCall::DnsExplain { .. }
         | AdminCall::DnsGroupFilter { .. }
         | AdminCall::DnsListPart { .. }
@@ -429,7 +431,31 @@ pub(super) fn refused(error: Error) -> AdminError {
     }
 }
 
-/// One problem with the request.
+/// How the audit log names a DNS filter lock.
+fn filter_lock_summary(lock: &acequia_core::control::admin::DnsFilterLockSpec) -> String {
+    use acequia_core::control::admin::Target;
+    let named = |targets: &[Target]| {
+        targets
+            .iter()
+            .filter_map(|target| match target {
+                Target::Org(_) => Some("everyone".to_owned()),
+                Target::Group(id) => Some(id.to_string()),
+                Target::User(id) => Some(id.to_string()),
+                Target::Device(id) => Some(id.to_string()),
+                Target::OwnDevices | Target::Internet { .. } | Target::Shared { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut summary = if lock.enabled { "on" } else { "off" }.to_owned();
+    for (key, targets) in [("for", &lock.who.any_of), ("except", &lock.who.except)] {
+        if !targets.is_empty() {
+            summary.extend([" ", key, "=", &named(targets)]);
+        }
+    }
+    summary
+}
+
 /// How the audit log names a connection lock: nothing when off.
 fn lock_summary(lock: &acequia_core::control::admin::ConnectionLock) -> String {
     if !lock.enabled {
@@ -447,6 +473,7 @@ fn lock_summary(lock: &acequia_core::control::admin::ConnectionLock) -> String {
     summary
 }
 
+/// One problem with the request.
 pub(super) fn invalid(field: Field, message: &str) -> AdminError {
     AdminError::Invalid(vec![Problem {
         field,
@@ -512,6 +539,8 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsLists => self.dns_list_views().await,
             AdminCall::DnsRules => self.dns_rule_views().await,
             AdminCall::DnsRulesTelling => self.dns_rules_telling().await,
+            AdminCall::DnsFilterLock => self.dns_filter_lock_view().await,
+            AdminCall::DnsFilterLockSet { lock } => self.set_dns_filter_lock(lock).await,
             AdminCall::DnsExplain { who, name } => self.explain_dns(who, &name, None).await,
             AdminCall::DnsGroupFilter { group } => self.dns_group_filter_view(group).await,
             AdminCall::DnsListRefresh { id } => self.refresh_dns_list(id).await,
@@ -1034,6 +1063,14 @@ impl<C: Clock> Coordinator<C> {
             AdminCall::DnsRulesTelling => {
                 caller.require(Permission::Read)?;
                 self.dns_rules_telling().await
+            }
+            AdminCall::DnsFilterLock => {
+                caller.require(Permission::Read)?;
+                self.dns_filter_lock_view().await
+            }
+            AdminCall::DnsFilterLockSet { lock } => {
+                caller.require(Permission::Owner)?;
+                self.set_dns_filter_lock(lock).await
             }
             AdminCall::DnsExplain { who, name } => {
                 caller.require(Permission::Read)?;

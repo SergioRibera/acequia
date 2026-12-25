@@ -216,6 +216,11 @@ says.
   coordinator's clock, so changing the device's clock moves no window. A
   device whose software knows no rules blocks at every hour what a rule
   blocks at some. (2026-12-23 "DNS blocks are rules".)
+- The DNS filter lock keeps a person from turning the filter off, not the
+  machine's administrator, and on a phone not whoever stops the VPN in the
+  system's settings. Disconnecting is its own permission (the connection
+  lock). Older devices ignore it. (2026-12-25 "Owners may keep the DNS filter
+  on".)
 - Diagnostics reports leave only when the person shares one; keys, codes,
   addresses and, by default, names are removed. (2026-12-21 "A diagnostics
   report a person can send".)

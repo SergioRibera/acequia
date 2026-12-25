@@ -291,3 +291,4 @@ backend-edited-dns-rule = Cambió la regla de DNS { $rule }.
 backend-deleted-dns-rule = Eliminó la regla de DNS { $rule }.
 backend-turned-on-dns-rule = Encendió la regla de DNS { $rule }.
 backend-turned-off-dns-rule = Apagó la regla de DNS { $rule }.
+backend-organization-keeps-filter-on = Tu organización mantiene el filtro DNS encendido.

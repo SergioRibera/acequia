@@ -30,6 +30,10 @@ pub enum PickFor {
     Dns {
         except: bool,
     },
+    /// Whose DNS filter stays on.
+    DnsLock {
+        except: bool,
+    },
     /// One person or device, for "¿Por qué se bloquea?".
     DnsPerson,
 }
@@ -42,6 +46,20 @@ impl PickFor {
             Self::Reaches => store.draft.read().rule.reaches.any_of.clone(),
             Self::Dns { except: false } => store.dns.rule.read().rule.who.any_of.clone(),
             Self::Dns { except: true } => store.dns.rule.read().rule.who.except.clone(),
+            Self::DnsLock { except } => {
+                store
+                    .dns
+                    .lock
+                    .read()
+                    .as_ref()
+                    .map_or_else(Vec::new, |lock| {
+                        if except {
+                            lock.who.except.clone()
+                        } else {
+                            lock.who.any_of.clone()
+                        }
+                    })
+            }
             Self::DnsPerson => store.dns.about.read().iter().cloned().collect(),
         }
     }
@@ -67,6 +85,16 @@ impl PickFor {
             }
             Self::Dns { except: false } => flip(&mut dns.write().rule.who.any_of),
             Self::Dns { except: true } => flip(&mut dns.write().rule.who.except),
+            Self::DnsLock { except } => {
+                let mut lock = store.dns.lock;
+                let mut lock = lock.write();
+                let who = &mut lock.get_or_insert_default().who;
+                flip(if except {
+                    &mut who.except
+                } else {
+                    &mut who.any_of
+                });
+            }
             Self::DnsPerson => {
                 about.set(Some(target.clone()));
                 store.back();
@@ -78,9 +106,11 @@ impl PickFor {
     const fn offers(self, target: &Target) -> bool {
         match self {
             Self::Who { .. } | Self::Reaches => true,
-            Self::Dns { except: false } => !matches!(target, Target::OwnDevices),
+            Self::Dns { except: false } | Self::DnsLock { except: false } => {
+                !matches!(target, Target::OwnDevices)
+            }
             // Leaving everyone out would leave a rule for nobody.
-            Self::Dns { except: true } => {
+            Self::Dns { except: true } | Self::DnsLock { except: true } => {
                 !matches!(target, Target::OwnDevices | Target::Org { .. })
             }
             Self::DnsPerson => matches!(target, Target::User { .. } | Target::Device { .. }),
@@ -311,9 +341,13 @@ impl Component for PickTargetScreen {
         }
         let title = match scope {
             PickFor::Who { except: false } => t!("pickers-who"),
-            PickFor::Dns { except: false } => t!("dns-rules-who"),
+            PickFor::Dns { except: false } | PickFor::DnsLock { except: false } => {
+                t!("dns-rules-who")
+            }
             PickFor::DnsPerson => t!("dns-rules-person-or-device"),
-            PickFor::Who { except: true } | PickFor::Dns { except: true } => t!("pickers-except"),
+            PickFor::Who { except: true }
+            | PickFor::Dns { except: true }
+            | PickFor::DnsLock { except: true } => t!("pickers-except"),
             PickFor::Reaches => t!("pickers-can-reach"),
         };
         let n = chosen.len();

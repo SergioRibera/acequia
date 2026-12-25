@@ -516,7 +516,10 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Dns {
             command: DnsCommand::Status,
         } => match client.request(&Request::Dns)? {
-            Reply::Dns(dns) => write(out, &dns_status(&dns)),
+            Reply::Dns(dns) => {
+                write(out, &dns_status(&dns))?;
+                write(out, dns_filter_lock_line(&client))
+            }
             _ => Err(CliError::UnexpectedReply),
         },
         Command::Dns {
@@ -682,6 +685,17 @@ fn suspension_line(client: &Client) -> &'static str {
     match client.request(&Request::Suspension) {
         Ok(Reply::Suspension(state)) if state.suspended => {
             "access:      suspended; an administrator restores it\n"
+        }
+        _ => "",
+    }
+}
+
+/// Whether the organization keeps the DNS filter on; nothing when it does
+/// not, or when the service predates the question.
+fn dns_filter_lock_line(client: &Client) -> &'static str {
+    match client.request(&Request::DnsFilterLock) {
+        Ok(Reply::DnsFilterLock(state)) if state.locked => {
+            "locked:      your organization keeps the DNS filter on\n"
         }
         _ => "",
     }

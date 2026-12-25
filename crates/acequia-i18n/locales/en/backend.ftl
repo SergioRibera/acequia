@@ -300,3 +300,4 @@ backend-edited-dns-rule = Edited the DNS rule { $rule }.
 backend-deleted-dns-rule = Deleted the DNS rule { $rule }.
 backend-turned-on-dns-rule = Turned on the DNS rule { $rule }.
 backend-turned-off-dns-rule = Turned off the DNS rule { $rule }.
+backend-organization-keeps-filter-on = Your organization keeps the DNS filter on.

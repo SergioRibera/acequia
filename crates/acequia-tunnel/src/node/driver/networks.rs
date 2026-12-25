@@ -450,6 +450,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             core.preferences = prefs;
             core.session = SessionState::Idle;
         });
+        self.resume_dns_filter_lock();
         if let Err(error) = self.save_index() {
             tracing::warn!(%error, "the network index is not saved");
         }

@@ -10,6 +10,13 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Added
+
+- Owners can keep the DNS filter on for everyone, groups, people or devices,
+  with exceptions (Admin, DNS filter, "Filter always on"). Their people see
+  the switch locked and cannot turn it off; the machine's administrator can.
+  Needs the coordinator and the devices updated.
+
 ## [0.1.3] - 2026-12-25
 
 ### Changed

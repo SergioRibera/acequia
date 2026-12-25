@@ -76,6 +76,7 @@ fn screens() -> Vec<(Scenario, Tab, Route)> {
             PickDnsSchedule,
             PickDnsUntil,
             PickDnsPerson,
+            DnsFilterLock,
             DnsExplain,
             Infrastructure,
             Identity,

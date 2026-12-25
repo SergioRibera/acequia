@@ -18,14 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use acequia_core::control::admin::Notice;
-use acequia_core::control::{DnsLists, DnsRules, Reauthentication, Suspension};
+use acequia_core::control::{DnsFilterLock, DnsLists, DnsRules, Reauthentication, Suspension};
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgDomain, OrgId, OrgPrefix, OutboundMode};
 use acequia_dns::Resolver;
 use acequia_ipc::updates::UpdateStatus;
 use acequia_ipc::{
     BlocklistStatus, DnsStats, DnsStatus, Event, ExitNodeInfo, ExitStatus, IpcError, JoinError,
-    LoginState, NetmapInfo, Networks, PeerInfo, PeerPage, Pong, PostureState, Preferences,
-    SelfDevice, SessionState, Status, SwitchProgress, SystemDns, Topics, Traffic, TunnelState,
+    LockedAction, LoginState, NetmapInfo, Networks, PeerInfo, PeerPage, Pong, PostureState,
+    Preferences, SelfDevice, SessionState, Status, SwitchProgress, SystemDns, Topics, Traffic,
+    TunnelState,
 };
 use acequia_ipc::{Dials, Drops, PathCounts, PeerPath, TunnelMetrics};
 use tokio::sync::watch;
@@ -242,6 +243,7 @@ pub struct Shared {
     unsettled: AtomicBool,
     reauthentication: RwLock<Reauthentication>,
     suspension: RwLock<Suspension>,
+    dns_filter_lock: RwLock<DnsFilterLock>,
     local_network: AtomicBool,
     resolver: Arc<Resolver>,
     dns_history: crate::dns_history::DnsHistory,
@@ -287,6 +289,7 @@ impl Shared {
             unsettled: AtomicBool::new(false),
             reauthentication: RwLock::default(),
             suspension: RwLock::default(),
+            dns_filter_lock: RwLock::default(),
             local_network: AtomicBool::new(true),
             resolver,
             dns_history,
@@ -473,10 +476,39 @@ impl Shared {
         }
     }
 
+    /// Whether the active network's organization keeps the DNS filter on.
+    pub fn dns_filter_lock(&self) -> DnsFilterLock {
+        *read(&self.dns_filter_lock)
+    }
+
+    /// Records whether the organization keeps the DNS filter on and tells
+    /// state subscribers; `true` when that changed.
+    pub fn set_dns_filter_lock(&self, state: DnsFilterLock) -> bool {
+        let changed = std::mem::replace(&mut *write(&self.dns_filter_lock), state) != state;
+        if changed {
+            tracing::info!(
+                locked = state.locked,
+                "the organization's DNS filter lock changed"
+            );
+            self.publish(&Event::DnsFilterLock(state), |topics| topics.state);
+        }
+        changed
+    }
+
+    /// What of `request` the organization does not let the device's person
+    /// do: turn off a connection, or a DNS filter, it keeps on.
+    pub fn refuses(&self, request: &acequia_ipc::Request) -> Option<LockedAction> {
+        let action = request.locked_action(self.networks().active)?;
+        let kept =
+            self.locked() || (action == LockedAction::SystemDns && self.dns_filter_lock().locked);
+        kept.then_some(action)
+    }
+
     /// Forgets what the network just left asked of the device's person.
     pub fn clear_standing(&self) {
         self.set_reauthentication(Reauthentication::default());
         self.set_suspension(Suspension::default());
+        self.set_dns_filter_lock(DnsFilterLock::default());
         self.block_notices.set(&DnsLists::default());
         self.block_notices.set_rules(&Arc::default(), 0);
     }

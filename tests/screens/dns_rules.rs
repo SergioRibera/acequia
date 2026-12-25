@@ -80,6 +80,23 @@ fn the_pickers() {
 }
 
 #[test]
+fn filter_lock() {
+    walked(
+        "R13-filtro-siempre-activo",
+        &admin(Route::DnsFilterLock),
+        |h| {
+            h.click_toggle_of("Nadie puede apagar el filtro");
+        },
+    );
+    walked("R14-filtro-para-un-grupo", &admin(Route::DnsAdmin), |h| {
+        h.reveal("Filtro siempre activo");
+        h.click("Filtro siempre activo");
+        h.click_toggle_of("Nadie puede apagar el filtro");
+        h.click("Guardar");
+    });
+}
+
+#[test]
 fn why_blocked() {
     walked("R11-por-que", &admin(Route::DnsExplain), |h| {
         h.click("Elegir");
