@@ -94,18 +94,12 @@ pub(crate) enum Verdict<'a> {
     Canary,
 }
 
-/// A verdict and whether it depends on the time.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Decision<'a> {
-    pub(crate) verdict: Verdict<'a>,
-    /// A rule with hours or an end names it: an answer is not to be kept
-    /// for longer than [`TIMED_TTL`].
-    pub(crate) timed: bool,
-}
-
-/// Longest TTL, in seconds, of an answer a rule with hours or an end may
-/// change.
-pub const TIMED_TTL: u32 = 60;
+/// Longest TTL, in seconds, of an answer that passes the filter. The
+/// system's resolver and browsers do not ask again before it: a list that
+/// finishes loading, a new rule or one whose hours begin would not apply to
+/// the names they keep. Asking again is cheap, as the stub's own cache holds
+/// the answer for as long as its origin says.
+pub const PASSED_TTL: u32 = 60;
 
 /// The set of names the stub refuses to resolve.
 ///
@@ -173,10 +167,6 @@ struct Compiled {
 }
 
 impl Compiled {
-    const fn timed(&self) -> bool {
-        self.schedule.is_some() || self.until.is_some()
-    }
-
     /// Whether it applies at `now`, and when that changes.
     fn state(&self, now: i64) -> (bool, Option<i64>) {
         if self.until.is_some_and(|until| until <= now) {
@@ -350,19 +340,13 @@ impl Filter {
 
     /// Decision for `name` (normalized: lowercase, no trailing dot) at
     /// `now` (Unix seconds of this device).
-    pub(crate) fn check(&self, name: &str, now: i64) -> Decision<'_> {
+    pub(crate) fn check(&self, name: &str, now: i64) -> Verdict<'_> {
         if name == FIREFOX_CANARY {
-            return Decision {
-                verdict: Verdict::Canary,
-                timed: false,
-            };
+            return Verdict::Canary;
         }
         let hashes = NameHashes::new(name);
         let found = self.considered(&hashes, now);
         let rule_of = |one: &Considered| self.rules.get(one.rule);
-        let timed = found
-            .iter()
-            .any(|one| rule_of(one).is_some_and(Compiled::timed));
         // Between two as strong, the one that asks to tell of the name.
         let rank = |one: &Considered| {
             let tells = one.list.is_none() && !one.doh && rule_of(one).is_some_and(|by| by.tell);
@@ -374,7 +358,7 @@ impl Filter {
                 winner = Some(one);
             }
         }
-        let verdict = match winner {
+        match winner {
             None => Verdict::Pass,
             Some(one) if one.allows => {
                 if found.iter().any(|other| other.active && !other.allows) {
@@ -405,8 +389,7 @@ impl Filter {
                 }),
                 (None, None) => Verdict::Pass,
             },
-        };
-        Decision { verdict, timed }
+        }
     }
 }
 
@@ -651,14 +634,8 @@ mod tests {
 
     #[test]
     fn canary_always_answers() {
-        assert_eq!(
-            Filter::default().check(FIREFOX_CANARY, 0).verdict,
-            Verdict::Canary
-        );
-        assert_eq!(
-            Filter::default().check("example.com", 0).verdict,
-            Verdict::Pass
-        );
+        assert_eq!(Filter::default().check(FIREFOX_CANARY, 0), Verdict::Canary);
+        assert_eq!(Filter::default().check("example.com", 0), Verdict::Pass);
     }
 
     /// Blocked by `source`, with nothing to tell.
@@ -678,17 +655,17 @@ mod tests {
             .allow("ok.ads.example")
             .unwrap()
             .build();
-        assert_eq!(filter.check("ads.example", 0).verdict, by(&LOCAL));
-        assert_eq!(filter.check("x.tracker.example", 0).verdict, by(&LOCAL));
+        assert_eq!(filter.check("ads.example", 0), by(&LOCAL));
+        assert_eq!(filter.check("x.tracker.example", 0), by(&LOCAL));
         assert_eq!(
-            filter.check("ok.ads.example", 0).verdict,
+            filter.check("ok.ads.example", 0),
             Verdict::Overridden(Some("ok.ads.example"))
         );
         assert_eq!(
-            filter.check("deep.ok.ads.example", 0).verdict,
+            filter.check("deep.ok.ads.example", 0),
             Verdict::Overridden(Some("ok.ads.example"))
         );
-        assert_eq!(filter.check("example", 0).verdict, Verdict::Pass);
+        assert_eq!(filter.check("example", 0), Verdict::Pass);
         assert_eq!(filter.block_rules(), 2);
     }
 
@@ -702,10 +679,10 @@ mod tests {
             ))
             .build();
         assert_eq!(
-            filter.check("cdn.ads.example", 0).verdict,
+            filter.check("cdn.ads.example", 0),
             Verdict::Overridden(None)
         );
-        assert_eq!(filter.check("ads.example", 0).verdict, by(&LOCAL));
+        assert_eq!(filter.check("ads.example", 0), by(&LOCAL));
     }
 
     #[test]
@@ -717,32 +694,26 @@ mod tests {
             .blocklist(list("ads.example\ntracker.example\n").with_origin("https://two.example"))
             .block_doh_endpoints(true)
             .build();
-        assert_eq!(filter.check("ads.example", 0).verdict, by(&first));
-        assert_eq!(filter.check("x.tracker.example", 0).verdict, by(&second));
-        assert_eq!(filter.check("dns.google", 0).verdict, by(&LOCAL));
+        assert_eq!(filter.check("ads.example", 0), by(&first));
+        assert_eq!(filter.check("x.tracker.example", 0), by(&second));
+        assert_eq!(filter.check("dns.google", 0), by(&LOCAL));
         assert_eq!(filter.block_rules(), 2 + DOH_ENDPOINTS.len());
     }
 
     #[test]
     fn doh_endpoints_only_when_enabled() {
-        assert_eq!(
-            Filter::default().check("dns.google", 0).verdict,
-            Verdict::Pass
-        );
+        assert_eq!(Filter::default().check("dns.google", 0), Verdict::Pass);
         let filter = Filter::builder().block_doh_endpoints(true).build();
-        assert_eq!(filter.check("dns.google", 0).verdict, by(&LOCAL));
-        assert_eq!(
-            filter.check("mozilla.cloudflare-dns.com", 0).verdict,
-            by(&LOCAL)
-        );
-        assert_eq!(filter.check("mask.icloud.com", 0).verdict, by(&LOCAL));
+        assert_eq!(filter.check("dns.google", 0), by(&LOCAL));
+        assert_eq!(filter.check("mozilla.cloudflare-dns.com", 0), by(&LOCAL));
+        assert_eq!(filter.check("mask.icloud.com", 0), by(&LOCAL));
         let allowed = Filter::builder()
             .block_doh_endpoints(true)
             .allow("dns.google")
             .unwrap()
             .build();
         assert_eq!(
-            allowed.check("dns.google", 0).verdict,
+            allowed.check("dns.google", 0),
             by(&LOCAL),
             "allowing a name opens no way around the filter"
         );
@@ -781,7 +752,7 @@ mod tests {
                 .fold(Filter::builder(), FilterBuilder::rule)
                 .blocklist(list("games.example\nads.example\n"))
                 .build();
-            match filter.check(name, 0).verdict {
+            match filter.check(name, 0) {
                 Verdict::Block(by) => by.tell,
                 Verdict::Pass | Verdict::Overridden(_) | Verdict::Canary => false,
             }
@@ -802,7 +773,7 @@ mod tests {
     }
 
     fn blocked(filter: &Filter, name: &str, now: i64) -> bool {
-        matches!(filter.check(name, now).verdict, Verdict::Block(..))
+        matches!(filter.check(name, now), Verdict::Block(..))
     }
 
     #[test]
@@ -892,8 +863,6 @@ mod tests {
             (10 * hour, true),
         ] {
             assert_eq!(blocked(&filter, "social.example", now), expected, "{now}");
-            assert!(filter.check("social.example", now).timed);
-            assert!(!filter.check("other.example", now).timed);
         }
         assert_eq!(filter.states(0), [(false, Some(9 * hour))]);
         assert_eq!(filter.states(10 * hour), [(true, Some(12 * hour))]);

@@ -20,7 +20,7 @@ use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{DNSClass, LowerName, RData, Record, RecordType};
 
 use crate::cache::{Cache, CacheConfig, CacheKey, Cached};
-use crate::filter::{BlockResponse, Decision, Filter, TIMED_TTL, Verdict};
+use crate::filter::{BlockResponse, Filter, PASSED_TTL, Verdict};
 use crate::forward::{ForwardConfig, Forwarder, Upstreams};
 use crate::history::{BlockEvent, BlockSink};
 use crate::stats::{Counters, Stats};
@@ -251,8 +251,7 @@ impl Resolver {
         let normalized = query.name().to_lowercase().to_ascii();
         let normalized = normalized.strip_suffix('.').unwrap_or(&normalized);
         let at = SystemTime::now();
-        let Decision { verdict, timed } = filter.check(normalized, unix_seconds(at));
-        match verdict {
+        match filter.check(normalized, unix_seconds(at)) {
             Verdict::Canary => {
                 Counters::bump(&self.counters.canary);
                 tracing::debug!("answered the Firefox DoH canary");
@@ -296,9 +295,7 @@ impl Resolver {
         }
 
         let mut answer = self.recurse(request, query, response).await;
-        if timed {
-            shorten(&mut answer);
-        }
+        shorten(&mut answer);
         answer
     }
 
@@ -434,7 +431,7 @@ fn format_error(request: &[u8]) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// Keeps clients from holding on to an answer a rule may soon change.
+/// Keeps clients from holding on to an answer the filter may soon change.
 fn shorten(answer: &mut Message) {
     for record in answer
         .answers
@@ -442,7 +439,7 @@ fn shorten(answer: &mut Message) {
         .chain(&mut answer.authorities)
         .chain(&mut answer.additionals)
     {
-        record.ttl = record.ttl.min(TIMED_TTL);
+        record.ttl = record.ttl.min(PASSED_TTL);
     }
 }
 

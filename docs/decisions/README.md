@@ -19,7 +19,7 @@ topic you are about to change.
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 29 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 13 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 14 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
@@ -234,6 +234,7 @@ In each table, oldest first.
 | 2026-12-24 | [A desktop sends every name to the stub while the network blocks names on it](dns.md#12-24-every-name-goes-to-the-stub) |
 | 2026-12-24 | [A rule tells people of the names it blocks only when an administrator says so](dns.md#12-24-a-rule-tells-only-when-asked) |
 | 2026-12-24 | [Cached lists outlive a restart, and the first filter does not wait for downloads](dns.md#12-24-cached-lists-outlive-a-restart) |
+| 2026-12-24 | [Clients keep an answer that passed for a minute at most](dns.md#12-24-passed-answers-are-kept-a-minute) |
 
 ### Client service and command line
 

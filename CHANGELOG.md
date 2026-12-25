@@ -15,6 +15,9 @@ Each GitHub release carries its own notes, generated from the `feat`,
 - Block lists survive a restart of the client. Each start deleted the ones on
   disk and got them again, and nothing was blocked meanwhile: from one minute
   to several. Names written in a rule also apply without waiting for lists.
+- A list or rule applies within a minute to names already visited. The system
+  and browsers kept the old answer for as long as the site said, so a site
+  opened while the lists loaded stayed open, with no notification.
 
 ## [0.1.2] - 2026-12-24
 

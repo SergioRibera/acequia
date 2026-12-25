@@ -305,6 +305,10 @@ async fn forwards_and_caches() {
 
     let cached = ask_udp(server.local_addr(), &request).await.unwrap();
     assert_eq!(first_a(&cached), Some(ANSWER));
+    // Clients ask again soon, and the cache answers them.
+    for answered in [&response, &cached] {
+        assert_eq!(answered.answers[0].ttl, acequia_dns::PASSED_TTL);
+    }
     assert_eq!(upstream.udp_queries.load(Ordering::SeqCst), 1);
     let stats = resolver.stats();
     assert_eq!(stats.forwarded, 1);
