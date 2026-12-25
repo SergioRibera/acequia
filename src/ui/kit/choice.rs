@@ -189,7 +189,6 @@ impl Component for CheckOption {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(look.form.target()))
             .a11y_alt(self.label.clone())
             .a11y_builder(move |node| {
                 node.set_toggled(match mark {
@@ -198,7 +197,10 @@ impl Component for CheckOption {
                     Mark::Mixed => accesskit::Toggled::Mixed,
                 });
             })
-            .child(checkbox_box(mark, s, p))
+            .child(super::at_least(
+                look.form.target(),
+                checkbox_box(mark, s, p),
+            ))
             .child(
                 text(self.label.clone(), look.form.body(), 400, p.ink)
                     .width(Size::flex(1.))
@@ -271,7 +273,6 @@ impl Component for RadioOption {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(look.form.target()))
             .a11y_alt(self.label.clone())
             .a11y_builder(move |node| {
                 node.set_toggled(if on {
@@ -280,7 +281,7 @@ impl Component for RadioOption {
                     accesskit::Toggled::False
                 });
             })
-            .child(radio_circle(on, s, p))
+            .child(super::at_least(look.form.target(), radio_circle(on, s, p)))
             .child(
                 text(self.label.clone(), look.form.body(), 400, p.ink)
                     .width(Size::flex(1.))
@@ -436,12 +437,7 @@ impl Component for PickerRow {
             .cross_align(Alignment::center())
             .spacing(12.)
             .width(Size::fill())
-            .height(Size::px(
-                if look.form.is_phone() { 60. } else { 56. }
-                    + crate::ui::kit::grow(look.form.body())
-                    + crate::ui::kit::grow(12.),
-            ))
-            .padding((0., 12., 0., 12.))
+            .padding((8., 12.))
             .background(bg)
             .a11y_alt(name)
             .a11y_builder(move |node| {
@@ -453,7 +449,13 @@ impl Component for PickerRow {
                     }
                 });
             })
-            .child(mark)
+            // 60 high on phones and 56 on the tray, with the padding.
+            .child(super::at_least(
+                if look.form.is_phone() { 44. } else { 40. }
+                    + crate::ui::kit::grow(look.form.body())
+                    + crate::ui::kit::grow(12.),
+                mark,
+            ))
             .child(
                 rect()
                     .width(Size::px(32.))
@@ -477,7 +479,7 @@ impl Component for PickerRow {
                         line(self.title.clone(), look.form.body(), 600, p.ink).into_element()
                     })
                     .maybe(!subtitle.is_empty(), |r| {
-                        r.child(line(subtitle.clone(), 12., 400, p.ink_subtle))
+                        r.child(text(subtitle.clone(), 12., 400, p.ink_subtle).width(Size::fill()))
                     }),
             )
             .maybe(!enabled, |r| {
@@ -591,7 +593,6 @@ impl Component for PickerField {
             .cross_align(Alignment::center())
             .spacing(6.)
             .width(Size::fill())
-            .min_height(Size::px(if look.form.is_phone() { 48. } else { 29. }))
             .padding((6., 8., 6., 8.))
             .corner_radius(8.)
             .background(if editable || matches!(self.mode, FieldMode::Loading(_)) {
@@ -643,7 +644,9 @@ impl Component for PickerField {
                 Icon::new(IconName::ChevronRight, 16., p.ink_subtle).into_element()
             }
         };
-        field = field.child(trailing);
+        // 48 on phones and 29 on the tray, with the padding.
+        let inner = if look.form.is_phone() { 36. } else { 17. };
+        field = field.child(super::at_least(inner, trailing));
         let field = interactive(
             field,
             state,

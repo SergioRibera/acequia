@@ -152,6 +152,80 @@ fn copy_address_shows_and_dismisses_snackbar() {
     assert!(!h.has("Dirección copiada"), "the snackbar stays after 4 s");
 }
 
+/// A window with the snackbar of a copied address, in its place, and where
+/// its text is.
+fn with_snackbar() -> (Harness, (f64, f64)) {
+    let mut h = Harness::new(opts(
+        Scenario::Member,
+        Some((Tab::Network, Route::Peer(acequia::backend::DeviceId(3)))),
+    ));
+    h.click("Copiar dirección");
+    h.wait(260);
+    let at = h.position("Dirección copiada");
+    (h, at)
+}
+
+#[test]
+fn snackbar_goes_with_a_tap() {
+    let (mut h, (x, y)) = with_snackbar();
+    h.click_at(x, y);
+    h.wait(500);
+    assert!(!h.has("Dirección copiada"), "{:?}", h.texts());
+}
+
+#[test]
+fn snackbar_goes_where_it_is_dragged() {
+    for by in [(180., 0.), (-180., 0.), (0., 50.)] {
+        let (mut h, at) = with_snackbar();
+        h.drag_mouse(at, by, 10, 16);
+        h.wait(500);
+        assert!(!h.has("Dirección copiada"), "dragged by {by:?}");
+    }
+}
+
+#[test]
+fn snackbar_returns_from_a_short_drag() {
+    for by in [(40., 0.), (0., -60.)] {
+        let (mut h, at) = with_snackbar();
+        h.drag_mouse(at, by, 10, 40);
+        h.wait(500);
+        let back = h.position("Dirección copiada");
+        assert!(
+            (back.0 - at.0).abs() < 1. && (back.1 - at.1).abs() < 1.,
+            "dragged by {by:?}, it rests at {back:?} and not at {at:?}"
+        );
+    }
+}
+
+#[test]
+fn snackbar_waits_under_the_pointer() {
+    let (mut h, _) = with_snackbar();
+    h.hover("Dirección copiada");
+    h.wait(4_600);
+    assert!(h.has("Dirección copiada"), "it left while being read");
+    h.hover("Direcciones");
+    h.wait(4_600);
+    assert!(!h.has("Dirección copiada"), "it stays with nobody on it");
+}
+
+/// A full IPv6 address on a phone stays clear of the connection's switch.
+#[test]
+fn a_long_address_leaves_the_switch_alone() {
+    let address = "fd57:90b4:bf77:229:cc0c:9d9e:a472:1b04";
+    let mut h = Harness::with(
+        Opts {
+            form: acequia::ui::theme::FormFactor::Phone,
+            ..opts(Scenario::Member, None)
+        },
+        |b| b.with_world(|w| w.address(address)),
+    );
+    assert!(h.has(address), "{:?}", h.texts());
+    h.click_toggle_of("laptop-sergio");
+    h.wait(300);
+    assert!(h.platform.copied.borrow().is_empty(), "it copied instead");
+    assert!(h.has("Desconectado"), "{:?}", h.texts());
+}
+
 #[test]
 fn exit_node_with_confirmation() {
     let mut h = Harness::new(opts(Scenario::Member, None));

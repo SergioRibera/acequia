@@ -135,7 +135,13 @@ impl std::fmt::Debug for Action {
     }
 }
 
-/// White card with border and radius 12 that groups rows.
+/// Corner radius and border width of a card.
+const CARD_RADIUS: f32 = 12.;
+const CARD_BORDER: f32 = 1.;
+
+/// White card with border and radius 12. Children that fill their own
+/// background up to its edge go in [`rows`] or [`card_inside`], which keep
+/// them off the border's corners.
 #[must_use]
 pub fn card(palette: Palette) -> Rect {
     rect()
@@ -143,13 +149,13 @@ pub fn card(palette: Palette) -> Rect {
         .background(palette.surface)
         .border(
             Border::new()
-                .width(1.)
+                .width(CARD_BORDER)
                 .alignment(BorderAlignment::Inner)
                 .fill(palette.border),
         )
-        .corner_radius(12.)
-        // Rows fill their own background; the 1 px keeps the border visible.
-        .padding(1.)
+        .corner_radius(CARD_RADIUS)
+        // Keeps the straight sides of the border visible.
+        .padding(CARD_BORDER)
         .overflow(Overflow::Clip)
 }
 
@@ -164,18 +170,29 @@ pub fn divider(palette: Palette) -> Rect {
     )
 }
 
-/// Joins rows with dividers.
+/// Clips `items` to the inner edge of a card's border. A card clips at the
+/// outer one: the square corners of its rows would paint over the curve.
+#[must_use]
+pub fn card_inside(items: Vec<Element>) -> Rect {
+    rect()
+        .width(Size::fill())
+        .corner_radius(CARD_RADIUS - CARD_BORDER)
+        .overflow(Overflow::Clip)
+        .children(items)
+}
+
+/// A card of rows joined with dividers.
 #[must_use]
 pub fn rows(palette: Palette, items: Vec<Element>) -> Rect {
-    let mut out = card(palette);
     let count = items.len();
+    let mut out = Vec::with_capacity(count * 2);
     for (i, item) in items.into_iter().enumerate() {
-        out = out.child(item);
+        out.push(item);
         if i + 1 < count {
-            out = out.child(divider(palette));
+            out.push(divider(palette).into_element());
         }
     }
-    out
+    card(palette).child(card_inside(out))
 }
 
 /// Square tile with an icon, as in list rows of admin screens.

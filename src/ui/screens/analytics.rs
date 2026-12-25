@@ -33,9 +33,9 @@ use crate::backend::{
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Band, Banner, Btn, EmptyState, NavRow, OTHER, Ranked, Segmented, Snack, StackHeader, TextField,
-    Tone, Trailing, action_bar, card, data_table, heatmap, hint, legend, line, rows, section,
-    series_color, stacked_columns, stat_tile, text, timeline,
+    Band, Banner, Btn, EmptyState, NavRow, OTHER, Ranked, Segmented, Snack, StackHeader, Stat,
+    StatTiles, TextField, Tone, Trailing, action_bar, card, data_table, heatmap, hint, legend,
+    line, rows, section, series_color, stacked_columns, text, timeline,
 };
 use crate::ui::nav::Route;
 use crate::ui::shell::Exported;
@@ -293,8 +293,7 @@ impl Component for AnalyticsScreen {
                     && let Some(at) = metric_index(result, "active_devices")
                     && let Some(row) = result.rows.first()
                 {
-                    tiles.push(stat_tile(
-                        p,
+                    tiles.push(Stat::new(
                         number(row.values.get(at).copied().unwrap_or(0)),
                         t!("analytics-net-active-today"),
                         &[],
@@ -318,23 +317,14 @@ impl Component for AnalyticsScreen {
                     } else {
                         total_relayed * 100 / whole
                     };
-                    tiles.push(stat_tile(
-                        p,
+                    tiles.push(Stat::new(
                         format!("{share} %"),
                         t!("analytics-net-relay-share"),
                         &relayed,
                     ));
                 }
                 if !tiles.is_empty() {
-                    out.push(
-                        rect()
-                            .horizontal()
-                            .content(Content::flex())
-                            .width(Size::fill())
-                            .spacing(8.)
-                            .children(tiles)
-                            .into_element(),
-                    );
+                    out.push(StatTiles(tiles).into_element());
                 }
                 match month.state.read().ready() {
                     Some(result) if result.rows.is_empty() => out.push(nothing(
@@ -355,24 +345,16 @@ impl Component for AnalyticsScreen {
                         };
                         out.push(coverage(result, p));
                         out.push(
-                            rect()
-                                .horizontal()
-                                .content(Content::flex())
-                                .width(Size::fill())
-                                .spacing(8.)
-                                .child(stat_tile(
-                                    p,
+                            StatTiles(vec![
+                                Stat::new(
                                     number(last_blocked),
                                     t!("analytics-blocked-today"),
                                     &blocked.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
-                                ))
-                                .child(stat_tile(
-                                    p,
-                                    format!("{pct} %"),
-                                    t!("analytics-share-blocked"),
-                                    &[],
-                                ))
-                                .into_element(),
+                                ),
+                                Stat::new(format!("{pct} %"), t!("analytics-share-blocked"), &[]),
+                            ])
+                            .into_element()
+                            .into_element(),
                         );
                     }
                     None => {}

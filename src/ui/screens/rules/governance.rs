@@ -15,9 +15,9 @@ use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, ListLead, ListRow, PeerRow,
     PillTone, ResultEnd, ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, Tag,
-    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, condition, device_icon,
-    effect_tag, hint, interactive, keyed, lead, line, note, pill, rows, stat_row, text, tile,
-    use_interaction, verdict,
+    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, card_inside, condition,
+    device_icon, effect_tag, hint, interactive, keyed, lead, line, note, pill, rows, stat_row,
+    text, tile, use_interaction, verdict,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Load, use_backend, use_load, use_pages, use_store};
@@ -920,7 +920,7 @@ impl Component for ExitNodesScreen {
                         };
                         out.push(
                             card(p)
-                                .child(
+                                .child(card_inside(vec![
                                     ResultRow::new(
                                         IconName::Server,
                                         n.name.clone(),
@@ -930,9 +930,8 @@ impl Component for ExitNodesScreen {
                                     .end(ResultEnd::Pill(
                                         t!("governance-to-approve-2").into(),
                                         PillTone::Wait,
-                                    )),
-                                )
-                                .child(
+                                    ))
+                                    .into_element(),
                                     rect()
                                         .horizontal()
                                         .spacing(8.)
@@ -947,8 +946,9 @@ impl Component for ExitNodesScreen {
                                             Btn::new(t!("governance-approve"))
                                                 .small()
                                                 .on_press(decide(true)),
-                                        ),
-                                )
+                                        )
+                                        .into_element(),
+                                ]))
                                 .into_element(),
                         );
                     }
@@ -1047,8 +1047,9 @@ impl Component for ExitNodesScreen {
                     );
                     for n in rejected {
                         out.push(
-                            card(p)
-                                .child(
+                            rows(
+                                p,
+                                vec![
                                     ResultRow::new(
                                         IconName::Server,
                                         n.name.clone(),
@@ -1057,9 +1058,11 @@ impl Component for ExitNodesScreen {
                                     .end(ResultEnd::Pill(
                                         t!("governance-rejected-3").into(),
                                         PillTone::Neutral,
-                                    )),
-                                )
-                                .into_element(),
+                                    ))
+                                    .into_element(),
+                                ],
+                            )
+                            .into_element(),
                         );
                     }
                     out.push(

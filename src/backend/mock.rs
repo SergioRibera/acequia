@@ -3794,6 +3794,10 @@ impl MockBackend {
 pub struct MockWorld<'a>(&'a mut World);
 
 impl MockWorld<'_> {
+    /// The device's own address.
+    pub fn address(&mut self, ipv6: &str) {
+        ipv6.clone_into(&mut self.0.status.ipv6);
+    }
     /// Okta is connected, in `state`.
     pub fn directory(&mut self, state: ScimState) {
         self.0.scim = scim::Scim::connected();

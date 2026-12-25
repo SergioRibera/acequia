@@ -834,25 +834,8 @@ impl Component for SnackHost {
     fn render(&self) -> impl IntoElement {
         let store = crate::ui::store::use_store();
         let look = crate::ui::theme::use_look();
-        let hovered = use_state(|| false);
         let mut snacks = store.snacks;
         let visible = snacks.read().visible.clone();
-        let current = visible.as_ref().map(|(id, s)| (*id, s.action.is_some()));
-        use_side_effect_with_deps(&current, move |current| {
-            if let Some((id, with_action)) = *current {
-                spawn(async move {
-                    let wait = Duration::from_secs(if with_action { 8 } else { 4 });
-                    loop {
-                        crate::backend::sleep(wait).await;
-                        if *hovered.peek() {
-                            continue;
-                        }
-                        snacks.write().dismiss(id);
-                        break;
-                    }
-                });
-            }
-        });
         let Some((id, snack)) = visible else {
             return rect().into_element();
         };
@@ -878,11 +861,13 @@ impl Component for SnackHost {
             .width(Size::window_percent(100.))
             .padding((0., 16.))
             .center()
-            .child(SnackView {
-                snack,
-                on_dismiss: Action::new(move || snacks.write().dismiss(id)),
-                hovered,
-            })
+            .child(
+                // Each message is a snackbar of its own, with its own time.
+                rect().key(id).width(Size::fill()).child(SnackView {
+                    snack,
+                    on_dismiss: Action::new(move || snacks.write().dismiss(id)),
+                }),
+            )
             .into_element()
     }
 }

@@ -254,6 +254,8 @@ fn withdraw_my_pending_request() {
     h.click("Mías (2)");
     h.click_part("Ahora");
     h.click("Retirar");
+    // The one before leaves first.
+    h.wait(400);
     assert!(h.has("Solicitud retirada"), "{:?}", h.texts());
 }
 

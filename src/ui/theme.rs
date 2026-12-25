@@ -256,6 +256,15 @@ impl FormFactor {
         }
     }
 
+    /// Width of a screen's content between its side margins.
+    #[must_use]
+    pub const fn content(self) -> f32 {
+        match self {
+            Self::Tray => 328.,
+            Self::Phone => 358.,
+        }
+    }
+
     /// Body text size.
     #[must_use]
     pub const fn body(self) -> f32 {

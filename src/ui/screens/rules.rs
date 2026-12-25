@@ -674,10 +674,16 @@ impl Component for EditorScreen {
         }
         if editing {
             body.push(
-                NavRow::new(IconName::Trash, t!("rules-delete-rule"))
-                    .destructive()
-                    .on_press(move || confirm_delete.set(true))
-                    .into_element(),
+                rows(
+                    p,
+                    vec![
+                        NavRow::new(IconName::Trash, t!("rules-delete-rule"))
+                            .destructive()
+                            .on_press(move || confirm_delete.set(true))
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
             );
         }
         let review = move || {

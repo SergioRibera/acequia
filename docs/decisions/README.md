@@ -22,7 +22,7 @@ topic you are about to change.
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 15 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 14 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 22 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 25 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 9 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -300,6 +300,9 @@ In each table, oldest first.
 | 2026-12-23 | [Screens of the block lists (L01 to L13)](app.md#12-23-screens-of-the-block-lists) |
 | 2026-12-23 | [DNS rules live in "Filtro DNS", not in "Reglas"; hours use the device's real time zone](app.md#12-23-dns-rules-in-the-app) |
 | 2026-12-24 | [A new owner is guided from Admin, and nothing of it is stored but hiding it](app.md#12-24-first-steps-of-an-owner) |
+| 2026-12-25 | [Rows get their minimum height from a strut, cards clip inside their border, and a snackbar is a gesture](app.md#12-25-rows-cards-and-snackbars) |
+| 2026-12-25 | [The tray icon opens the window with a click, and names the network as the app does](app.md#12-25-tray-click-and-name) |
+| 2026-12-25 | [The DNS filter's switch is locked in the app when the connection is](app.md#12-25-dns-switch-under-the-lock) |
 
 ### Organization analytics
 

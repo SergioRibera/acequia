@@ -808,11 +808,21 @@ impl Component for Segmented {
             .background(p.sunken)
             .a11y_role(AccessibilityRole::TabList)
             .on_key_down(move |e: Event<KeyboardEventData>| group.on_key(&e));
+        // Equal parts, unless a label needs more than its own.
+        let widths: Vec<f32> = self
+            .options
+            .iter()
+            .map(|o| crate::ui::measure::text_width(o, 13., 600) + 16.)
+            .collect();
+        #[expect(clippy::cast_precision_loss, reason = "a handful of segments")]
+        let part = look.form.content() / self.options.len().max(1) as f32;
+        let equal = widths.iter().all(|w| *w <= part);
         for (i, option) in self.options.iter().enumerate() {
             let selected = i == self.selected;
             let on_select = self.on_select.clone();
             row = row.child(Segment {
                 label: option.clone(),
+                share: if equal { 1. } else { widths[i] },
                 selected,
                 on_press: on_select.map(|f| Action::new(move || f.call(i))),
             });
@@ -824,6 +834,8 @@ impl Component for Segmented {
 #[derive(Clone, PartialEq)]
 struct Segment {
     label: String,
+    /// Its part of the control's width, next to the others'.
+    share: f32,
     selected: bool,
     on_press: Option<Action>,
 }
@@ -836,7 +848,7 @@ impl Component for Segment {
         super::use_arrow_member(state.a11y, true, self.on_press.clone());
         let hovered = *state.hovered.read();
         let mut el = rect()
-            .width(Size::flex(1.))
+            .width(Size::flex(self.share))
             .height(Size::fill())
             .center()
             .a11y_builder(super::selected(self.selected))

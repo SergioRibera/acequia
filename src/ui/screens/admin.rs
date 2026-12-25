@@ -240,8 +240,9 @@ impl Component for ApprovalsScreen {
                         vec![if offers { state.inline() } else { state }.into_element()];
                     if backend.offers(Feature::ApproveMembers) {
                         empty.push(
-                            card(p)
-                                .child(
+                            rows(
+                                p,
+                                vec![
                                     NavRow::new(
                                         IconName::Shield,
                                         t!("admin-approve-members-with-account"),
@@ -263,9 +264,11 @@ impl Component for ApprovalsScreen {
                                                 ));
                                             }
                                         });
-                                    }),
-                                )
-                                .into_element(),
+                                    })
+                                    .into_element(),
+                                ],
+                            )
+                            .into_element(),
                         );
                         empty.push(
                             hint(t!("admin-with-this-on-only-devices-that"), p).into_element(),
@@ -508,14 +511,12 @@ impl Component for UserScreen {
                     ]
                 };
                 let mut out = vec![
-                    rect()
+                    card(p)
                         .horizontal()
                         .content(Content::flex())
                         .cross_align(Alignment::center())
                         .spacing(12.)
                         .padding(12.)
-                        .width(Size::fill())
-                        .background(p.surface)
                         .child(avatar(&s.initials, 32., p))
                         .child(
                             rect()
@@ -1153,14 +1154,12 @@ impl Component for PersonDeviceScreen {
                     detail.push(device.os.clone());
                 }
                 vec![
-                    rect()
+                    card(p)
                         .horizontal()
                         .content(Content::flex())
                         .cross_align(Alignment::center())
                         .spacing(12.)
                         .padding(12.)
-                        .width(Size::fill())
-                        .background(p.surface)
                         .child(tile(device_icon(device.kind), TileTone::Neutral, p))
                         .child(
                             rect()
@@ -1721,13 +1720,16 @@ impl Component for FederationsScreen {
                         ChipItem::new(t!("admin-pending")).tone(ChipTone::Warning)
                     };
                     out.push(
-                        card(p)
-                            .child(
+                        rows(
+                            p,
+                            vec![
                                 ResultRow::new(IconName::Share, f.domain.clone(), f.detail.clone())
                                     .extra(rect().padding((4., 0., 0., 0.)).child(chip))
-                                    .on_press(move || store.go(Route::Shares)),
-                            )
-                            .into_element(),
+                                    .on_press(move || store.go(Route::Shares))
+                                    .into_element(),
+                            ],
+                        )
+                        .into_element(),
                     );
                 }
                 out

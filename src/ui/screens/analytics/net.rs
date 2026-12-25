@@ -18,8 +18,8 @@ use crate::backend::{
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Band, Banner, Btn, EmptyState, NavRow, RadioGroup, RadioOption, Ranked, Segmented, Snack,
-    StackHeader, TextField, Tone, Trailing, action_bar, data_table, hint, legend, line,
-    ranked_bars, rows, section, series_color, stacked_columns, stat_tile, timeline,
+    StackHeader, Stat, StatTiles, TextField, Tone, Trailing, action_bar, data_table, hint, legend,
+    line, ranked_bars, rows, section, series_color, stacked_columns, timeline,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::page;
@@ -240,12 +240,12 @@ impl Component for AnalyticsConnectivityScreen {
                 p,
                 t!("analytics-net-paths"),
                 vec![
-                    stat_tile(
-                        p,
+                    StatTiles(vec![Stat::new(
                         percent(total_relayed, total_direct + total_relayed),
                         t!("analytics-net-relay-share"),
                         &relayed,
-                    ),
+                    )])
+                    .into_element(),
                     stacked_columns(
                         p,
                         &[relayed, direct],
@@ -272,24 +272,12 @@ impl Component for AnalyticsConnectivityScreen {
                 p,
                 t!("analytics-net-latency"),
                 vec![
-                    rect()
-                        .horizontal()
-                        .content(Content::flex())
-                        .width(Size::fill())
-                        .spacing(8.)
-                        .child(stat_tile(
-                            p,
-                            rtt_quantile(r, 500),
-                            t!("analytics-net-rtt-p50"),
-                            &[],
-                        ))
-                        .child(stat_tile(
-                            p,
-                            rtt_quantile(r, 950),
-                            t!("analytics-net-rtt-p95"),
-                            &[],
-                        ))
-                        .into_element(),
+                    StatTiles(vec![
+                        Stat::new(rtt_quantile(r, 500), t!("analytics-net-rtt-p50"), &[]),
+                        Stat::new(rtt_quantile(r, 950), t!("analytics-net-rtt-p95"), &[]),
+                    ])
+                    .into_element()
+                    .into_element(),
                     hint(t!("analytics-net-latency-hint"), p).into_element(),
                 ],
             )]

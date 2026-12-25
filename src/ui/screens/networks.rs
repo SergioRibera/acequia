@@ -15,7 +15,7 @@ use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, Banner, Btn, CheckOption, DetailRow, Mark, NavRow, NetworkRow, NetworkSwitcher,
     RowNote, Snack, Spinner, StackHeader, SwitcherShows, TextField, TextLink, TileLook, Toggle,
-    Tone, card, hint, line, modal, network_tile, rows, section, stack_bar, text,
+    Tone, card, card_inside, hint, line, modal, network_tile, rows, section, stack_bar, text,
 };
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
@@ -426,13 +426,15 @@ impl Component for SwitcherPanel {
                             .fill(p.border),
                     )
                     .corner_radius(12.)
+                    // The rows stay inside the border.
+                    .padding(1.)
                     .overflow(Overflow::Clip)
                     .shadow(p.elevation(8., 24., 0.18))
                     .map(scope, |r, scope| r.a11y_id(scope.id).a11y_focusable(true))
                     .a11y_role(AccessibilityRole::Dialog)
                     .a11y_alt(t!("networks-networks").to_owned())
                     .on_press(|e: Event<PressEventData>| e.stop_propagation())
-                    .child(content),
+                    .child(card_inside(vec![content.into_element()])),
             )
             .into_element()
     }
@@ -1535,10 +1537,7 @@ impl Component for NetworksScreen {
             .iter()
             .map(|n| network_row(store, &backend, n, true).into_element())
             .collect();
-        let mut list = card(p);
-        for item in network_rows(p, items) {
-            list = list.child(item);
-        }
+        let list = card(p).child(card_inside(network_rows(p, items)));
         let body = vec![
             list.into_element(),
             Btn::new(t!("networks-add-network"))
@@ -1602,10 +1601,7 @@ impl Component for LimitScreen {
                 .into_element()
             })
             .collect();
-        let mut list = card(p);
-        for item in network_rows(p, items) {
-            list = list.child(item);
-        }
+        let list = card(p).child(card_inside(network_rows(p, items)));
         let follow = held.as_ref().map_or_else(String::new, |(_, org)| {
             t!("networks-and-we-ll-continue-with-invitation", org = org)
         });

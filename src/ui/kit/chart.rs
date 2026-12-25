@@ -11,7 +11,7 @@
 use freya::prelude::*;
 
 use super::{card, line, text};
-use crate::ui::theme::Palette;
+use crate::ui::theme::{Palette, use_look};
 
 /// Categorical series colours, in order (light and dark alike).
 pub const SERIES: [Color; 4] = [
@@ -46,18 +46,77 @@ fn share(value: i64, max: i64) -> f32 {
 }
 
 /// A headline number with its label and, when given, a 30-point trend.
-#[must_use]
-pub fn stat_tile(p: Palette, value: String, label: &str, trend: &[i64]) -> Element {
-    card(p)
-        .width(Size::flex(1.))
-        .padding((12., 14.))
-        .spacing(6.)
-        .child(line(value, 20., 600, p.ink))
-        .child(line(label.to_owned(), 12., 400, p.ink_muted))
-        .maybe(!trend.is_empty(), |r| {
-            r.child(columns(trend, SERIES[0], 24.))
-        })
-        .into_element()
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Stat {
+    value: String,
+    label: String,
+    trend: Vec<i64>,
+}
+
+impl Stat {
+    #[must_use]
+    pub fn new(value: String, label: &str, trend: &[i64]) -> Self {
+        Self {
+            value,
+            label: label.to_owned(),
+            trend: trend.to_vec(),
+        }
+    }
+}
+
+/// Up to three [`Stat`]s side by side, all as tall as the tallest.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StatTiles(pub Vec<Stat>);
+
+impl Component for StatTiles {
+    fn render(&self) -> impl IntoElement {
+        const GAP: f32 = 8.;
+        const SIDE: f32 = 14.;
+        const TREND: f32 = 24.;
+        let look = use_look();
+        let p = look.palette;
+        #[expect(clippy::cast_precision_loss, reason = "a handful of tiles")]
+        let count = self.0.len().max(1) as f32;
+        let tile = GAP.mul_add(1. - count, look.form.content()) / count;
+        let room = tile - SIDE - SIDE;
+        let wraps = self
+            .0
+            .iter()
+            .any(|s| crate::ui::measure::text_width(&s.label, 12., 400) > room);
+        let trends = self.0.iter().any(|s| !s.trend.is_empty());
+        rect()
+            .horizontal()
+            .content(Content::flex())
+            .width(Size::fill())
+            .spacing(GAP)
+            .children(self.0.iter().map(|stat| {
+                let label = text(stat.label.clone(), 12., 400, p.ink_muted)
+                    .max_lines(2)
+                    .width(Size::fill());
+                card(p)
+                    .width(Size::flex(1.))
+                    .padding((12., SIDE))
+                    .spacing(6.)
+                    .child(line(stat.value.clone(), 20., 600, p.ink))
+                    .child(if wraps {
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::px(2. * 1.35 * crate::ui::kit::scaled(12.)))
+                            .child(label)
+                            .into_element()
+                    } else {
+                        label.into_element()
+                    })
+                    .maybe(trends, |r| {
+                        r.child(if stat.trend.is_empty() {
+                            rect().height(Size::px(TREND)).into_element()
+                        } else {
+                            columns(&stat.trend, SERIES[0], TREND)
+                        })
+                    })
+                    .into_element()
+            }))
+    }
 }
 
 /// Thin columns of `values` in one colour, `height` pixels tall, no axis.

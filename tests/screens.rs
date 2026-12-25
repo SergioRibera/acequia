@@ -349,7 +349,10 @@ fn member_dns() {
         "M16-dns-exigido",
         member(Some((Tab::Dns, Route::Dns))),
         |b| b.with_world(|w| w.dns_enforced(true)),
-        &["No se puede pausar", "Lo exige la política de devs"],
+        &[
+            "No se puede pausar",
+            "Tu organización lo mantiene encendido",
+        ],
     );
     let mut h = Harness::new(member(Some((Tab::Network, Route::Peer(DeviceId(3))))));
     h.runner.scroll((360., 600.), (0., -400.));

@@ -15,24 +15,13 @@ use super::{chart_card, coverage, name_of, number, owner, page_loaded, range_fil
 use crate::backend::{AnalyticsRange, AnalyticsResult, Dataset, Dimension, metric_index};
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
-    Banner, Btn, NavRow, Tone, data_table, hint, legend, ranked_bars, rows, series_color,
-    stacked_columns, stat_tile,
+    Banner, Btn, NavRow, Stat, StatTiles, Tone, data_table, hint, legend, ranked_bars, rows,
+    series_color, stacked_columns,
 };
 use crate::ui::nav::Route;
 use crate::ui::screens::page;
 use crate::ui::store::{Store, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
-
-/// Stat tiles side by side.
-fn tiles(items: Vec<Element>) -> Element {
-    rect()
-        .horizontal()
-        .content(Content::flex())
-        .width(Size::fill())
-        .spacing(8.)
-        .children(items)
-        .into_element()
-}
 
 /// The sum of `metric` over every row.
 fn sum(result: &AnalyticsResult, metric: &str) -> i64 {
@@ -265,26 +254,27 @@ impl Component for AnalyticsExitsScreen {
                         (key, bytes_in + out_bytes)
                     })
                     .collect();
-                out.push(tiles(vec![
-                    stat_tile(
-                        p,
-                        number(
-                            totals(r, "users_peak", 0)
-                                .iter()
-                                .map(|(_, v)| *v)
-                                .max()
-                                .unwrap_or(0),
+                out.push(
+                    StatTiles(vec![
+                        Stat::new(
+                            number(
+                                totals(r, "users_peak", 0)
+                                    .iter()
+                                    .map(|(_, v)| *v)
+                                    .max()
+                                    .unwrap_or(0),
+                            ),
+                            t!("analytics-fleet-users-peak"),
+                            &[],
                         ),
-                        t!("analytics-fleet-users-peak"),
-                        &[],
-                    ),
-                    stat_tile(
-                        p,
-                        number(sum(r, "refused")),
-                        t!("analytics-fleet-refused"),
-                        &[],
-                    ),
-                ]));
+                        Stat::new(
+                            number(sum(r, "refused")),
+                            t!("analytics-fleet-refused"),
+                            &[],
+                        ),
+                    ])
+                    .into_element(),
+                );
                 out.extend(ranked_card(
                     p,
                     t!("analytics-fleet-served"),
@@ -301,20 +291,21 @@ impl Component for AnalyticsExitsScreen {
             }));
             body.extend(page_loaded(&used, p, |r| {
                 let seconds = totals(r, "seconds", 0);
-                let mut out = vec![tiles(vec![
-                    stat_tile(
-                        p,
-                        duration(sum(r, "held_seconds")),
-                        t!("analytics-fleet-held"),
-                        &[],
-                    ),
-                    stat_tile(
-                        p,
-                        number(sum(r, "fallbacks")),
-                        t!("analytics-fleet-fallbacks"),
-                        &[],
-                    ),
-                ])];
+                let mut out = vec![
+                    StatTiles(vec![
+                        Stat::new(
+                            duration(sum(r, "held_seconds")),
+                            t!("analytics-fleet-held"),
+                            &[],
+                        ),
+                        Stat::new(
+                            number(sum(r, "fallbacks")),
+                            t!("analytics-fleet-fallbacks"),
+                            &[],
+                        ),
+                    ])
+                    .into_element(),
+                ];
                 out.extend(ranked_card(
                     p,
                     t!("analytics-fleet-use-by-group"),
@@ -373,7 +364,7 @@ impl Component for AnalyticsPostureScreen {
                 items.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v)
             };
             let mut out = vec![coverage(r, p)];
-            let shares: Vec<Element> = required
+            let shares: Vec<Stat> = required
                 .iter()
                 .take(3)
                 .map(|(check, whole)| {
@@ -383,7 +374,7 @@ impl Component for AnalyticsPostureScreen {
                         let (Some(met_at), Some(required_at)) =
                             (metric_index(r, "meeting"), metric_index(r, "required"))
                         else {
-                            return stat_tile(p, percent(met, *whole), &fact_name(check), &[]);
+                            return Stat::new(percent(met, *whole), &fact_name(check), &[]);
                         };
                         for row in r.rows.iter().filter(|row| row.keys.get(1) == Some(check)) {
                             let time = row.keys.first().cloned().unwrap_or_default();
@@ -407,10 +398,10 @@ impl Component for AnalyticsPostureScreen {
                             )
                             .collect()
                     };
-                    stat_tile(p, percent(met, *whole), &fact_name(check), &trend)
+                    Stat::new(percent(met, *whole), &fact_name(check), &trend)
                 })
                 .collect();
-            out.push(tiles(shares));
+            out.push(StatTiles(shares).into_element());
             let failing: Vec<(String, i64)> = latest(r, "failing", 1);
             out.extend(ranked_card(
                 p,
@@ -505,26 +496,22 @@ impl Component for AnalyticsEnrollmentScreen {
             if r.rows.is_empty() {
                 return Vec::new();
             }
-            vec![tiles(vec![
-                stat_tile(
-                    p,
-                    number(last("devices")),
-                    t!("analytics-fleet-devices"),
-                    &over_time(r, "devices"),
-                ),
-                stat_tile(
-                    p,
-                    number(last("people")),
-                    t!("analytics-fleet-people"),
-                    &over_time(r, "people"),
-                ),
-                stat_tile(
-                    p,
-                    number(last("pending")),
-                    t!("analytics-fleet-pending"),
-                    &[],
-                ),
-            ])]
+            vec![
+                StatTiles(vec![
+                    Stat::new(
+                        number(last("devices")),
+                        t!("analytics-fleet-devices"),
+                        &over_time(r, "devices"),
+                    ),
+                    Stat::new(
+                        number(last("people")),
+                        t!("analytics-fleet-people"),
+                        &over_time(r, "people"),
+                    ),
+                    Stat::new(number(last("pending")), t!("analytics-fleet-pending"), &[]),
+                ])
+                .into_element(),
+            ]
         }));
         let funnel = {
             let read = |load: &crate::ui::store::Loader<AnalyticsResult>, metric: &str| {
@@ -564,12 +551,14 @@ impl Component for AnalyticsEnrollmentScreen {
             let approved = sum(r, "approved");
             let mut out = Vec::new();
             if approved > 0 {
-                out.push(tiles(vec![stat_tile(
-                    p,
-                    duration(sum(r, "decision_seconds") / approved),
-                    t!("analytics-fleet-time-to-approve"),
-                    &[],
-                )]));
+                out.push(
+                    StatTiles(vec![Stat::new(
+                        duration(sum(r, "decision_seconds") / approved),
+                        t!("analytics-fleet-time-to-approve"),
+                        &[],
+                    )])
+                    .into_element(),
+                );
             }
             out.extend(ranked_card(
                 p,
@@ -705,25 +694,22 @@ impl Component for AnalyticsAdministrationScreen {
                     .map_or(0, |(_, v)| v)
             };
             let decided = sum(r, "decided");
-            let mut out = vec![tiles(vec![
-                stat_tile(
-                    p,
-                    number(of("created")),
-                    t!("analytics-fleet-requests"),
-                    &[],
-                ),
-                stat_tile(p, number(of("applied")), t!("analytics-fleet-applied"), &[]),
-                stat_tile(
-                    p,
-                    if decided > 0 {
-                        duration(sum(r, "decision_seconds") / decided)
-                    } else {
-                        "-".to_owned()
-                    },
-                    t!("analytics-fleet-time-to-decide"),
-                    &[],
-                ),
-            ])];
+            let mut out = vec![
+                StatTiles(vec![
+                    Stat::new(number(of("created")), t!("analytics-fleet-requests"), &[]),
+                    Stat::new(number(of("applied")), t!("analytics-fleet-applied"), &[]),
+                    Stat::new(
+                        if decided > 0 {
+                            duration(sum(r, "decision_seconds") / decided)
+                        } else {
+                            "-".to_owned()
+                        },
+                        t!("analytics-fleet-time-to-decide"),
+                        &[],
+                    ),
+                ])
+                .into_element(),
+            ];
             out.extend(ranked_card(
                 p,
                 t!("analytics-fleet-outcomes"),
@@ -807,15 +793,17 @@ impl Component for AnalyticsAdministrationScreen {
             if delivered + missed == 0 {
                 return Vec::new();
             }
-            vec![tiles(vec![
-                stat_tile(
-                    p,
-                    percent(delivered, delivered + missed),
-                    t!("analytics-fleet-notices-delivered"),
-                    &[],
-                ),
-                stat_tile(p, number(missed), t!("analytics-fleet-notices-missed"), &[]),
-            ])]
+            vec![
+                StatTiles(vec![
+                    Stat::new(
+                        percent(delivered, delivered + missed),
+                        t!("analytics-fleet-notices-delivered"),
+                        &[],
+                    ),
+                    Stat::new(number(missed), t!("analytics-fleet-notices-missed"), &[]),
+                ])
+                .into_element(),
+            ]
         }));
         page(
             crate::ui::kit::StackHeader::new(
@@ -917,20 +905,21 @@ impl Component for AnalyticsIntegrationsScreen {
                 return Vec::new();
             }
             let success: Vec<(String, i64)> = totals(r, "delivered", 0);
-            let mut out = vec![tiles(vec![
-                stat_tile(
-                    p,
-                    percent(delivered, attempts),
-                    t!("analytics-fleet-webhooks-success"),
-                    &[],
-                ),
-                stat_tile(
-                    p,
-                    number(sum(r, "retried")),
-                    t!("analytics-fleet-webhooks-retried"),
-                    &[],
-                ),
-            ])];
+            let mut out = vec![
+                StatTiles(vec![
+                    Stat::new(
+                        percent(delivered, attempts),
+                        t!("analytics-fleet-webhooks-success"),
+                        &[],
+                    ),
+                    Stat::new(
+                        number(sum(r, "retried")),
+                        t!("analytics-fleet-webhooks-retried"),
+                        &[],
+                    ),
+                ])
+                .into_element(),
+            ];
             out.extend(ranked_card(
                 p,
                 t!("analytics-fleet-webhooks-by-hook"),

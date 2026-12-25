@@ -367,7 +367,7 @@ fn items(family: Family, p: Palette) -> Vec<Element> {
     }
 }
 
-/// A toast with its own hover state, as the snackbar host gives it.
+/// A toast as the snackbar host gives it.
 #[derive(Clone, PartialEq)]
 struct Toasted {
     snack: Snack,
@@ -375,11 +375,9 @@ struct Toasted {
 
 impl Component for Toasted {
     fn render(&self) -> impl IntoElement {
-        let hovered = use_state(|| false);
         SnackView {
             snack: self.snack.clone(),
             on_dismiss: Action::new(|| {}),
-            hovered,
         }
     }
 }
@@ -405,7 +403,8 @@ fn render(name: &str, family: Family, height: f32) {
         runner.set_fonts(HashMap::from([(font, bytes)]));
     }
     runner.set_default_fonts(&["Inter".into()]);
-    runner.poll_n(Duration::from_millis(1), 12);
+    // Snackbars rise into place.
+    runner.poll(Duration::from_millis(4), Duration::from_millis(300));
     let texts =
         runner.find_many(|_, element| Label::try_downcast(element).map(|l| l.text.to_string()));
     for text in &texts {

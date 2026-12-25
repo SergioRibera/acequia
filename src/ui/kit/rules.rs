@@ -447,8 +447,8 @@ impl Component for ChipField {
             .cross_align(Alignment::center())
             .spacing(6.)
             .width(Size::fill())
-            .min_height(Size::px(38.))
-            .padding((5., 8.))
+            // 38 high with one line of chips or of the 26 px link.
+            .padding((6., 8.))
             .corner_radius(8.)
             .background(p.surface)
             .border(

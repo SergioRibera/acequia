@@ -1006,8 +1006,9 @@ impl Component for ExitNodeScreen {
                     && backend.offers(Feature::LocalNetwork)
                 {
                     out.push(
-                        card(p)
-                            .child(
+                        rows(
+                            p,
+                            vec![
                                 NavRow::new(
                                     IconName::Home,
                                     t!("network-access-to-my-local-network"),
@@ -1026,9 +1027,11 @@ impl Component for ExitNodeScreen {
                                             ));
                                         }
                                     });
-                                }),
-                            )
-                            .into_element(),
+                                })
+                                .into_element(),
+                            ],
+                        )
+                        .into_element(),
                     );
                 }
                 out
@@ -1216,12 +1219,18 @@ impl Component for PostureBlockedScreen {
                             });
                         })
                         .into_element(),
-                    ResultRow::new(
-                        IconName::Clock,
-                        t!("network-also-only-on-schedule"),
-                        block.schedule.unwrap_or_default(),
+                    rows(
+                        p,
+                        vec![
+                            ResultRow::new(
+                                IconName::Clock,
+                                t!("network-also-only-on-schedule"),
+                                block.schedule.unwrap_or_default(),
+                            )
+                            .end(ResultEnd::Nothing)
+                            .into_element(),
+                        ],
                     )
-                    .end(ResultEnd::Nothing)
                     .into_element(),
                 ]
             },

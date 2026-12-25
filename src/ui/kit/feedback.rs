@@ -1,7 +1,12 @@
 //! Banner, `EmptyState`, Dialog, bottom sheet, floating Snackbar, Verdict,
 //! Pill and icon tiles.
 
+use std::time::{Duration, Instant};
+
 use acequia_i18n::t;
+use freya::animation::{
+    AnimNum, Ease, Function, OnChange, OnCreation, use_animation_with_dependencies,
+};
 use freya::prelude::*;
 
 use super::{Action, Btn, interactive, line, text, use_interaction};
@@ -73,7 +78,8 @@ impl Banner {
 
 impl Component for Banner {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
         let (bg, ink) = self.tone.colors(p);
         // Problems interrupt; information waits its turn.
         let announce = match self.tone {
@@ -114,7 +120,10 @@ impl Component for Banner {
                         r.child(text(self.body.clone(), 13., 400, p.ink).width(Size::fill()))
                     })
                     .maybe(!self.actions.is_empty(), |r| {
-                        let mut links = rect().horizontal().spacing(16.);
+                        // The links' targets on phones reach into the text
+                        // above and the padding below.
+                        let reach = if look.form.is_phone() { -14. } else { 0. };
+                        let mut links = rect().horizontal().spacing(16.).margin((reach, 0.));
                         for (label, action) in self.actions.clone() {
                             links = links.child(TextLink::new(label, ink, action));
                         }
@@ -200,12 +209,10 @@ impl EmptyState {
 impl Component for EmptyState {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
-        rect()
-            .width(Size::fill())
+        super::card(p)
             .padding((28., 24.))
             .spacing(8.)
             .cross_align(Alignment::center())
-            .background(p.surface)
             .child(
                 rect()
                     .width(Size::px(48.))
@@ -474,19 +481,171 @@ impl Snack {
     }
 }
 
+/// Movement before a press on the snackbar becomes a drag.
+const SNACK_SLOP: f32 = 6.;
+
+/// Release speed (logical pixels per second) that throws it away.
+const SNACK_FLING: f32 = 600.;
+
+/// Share of its width it is dragged sideways to go.
+const SNACK_FAR: f32 = 0.35;
+
+/// How far down it is dragged to go.
+const SNACK_DOWN: f32 = 28.;
+
+/// Where it comes from and leaves to when nobody drags it.
+const SNACK_RISE: f32 = 28.;
+
+/// Length of its moves.
+const SNACK_MS: u64 = 200;
+
+/// How often it looks at whether its time is over.
+const SNACK_TICK: Duration = Duration::from_millis(100);
+
+/// Where the snackbar is, from its resting place.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Shift {
+    x: f32,
+    y: f32,
+}
+
+impl Shift {
+    /// How much of it is seen, for a snackbar `width` wide.
+    fn opacity(self, width: f32) -> f32 {
+        let side = self.x.abs() / width.max(1.);
+        let down = self.y.max(0.) / SNACK_RISE;
+        (1. - side.max(down)).clamp(0., 1.)
+    }
+
+    /// Where a drag released here at `speed` leaves to; `None` when it
+    /// goes back to its place.
+    fn thrown(self, speed: Self, width: f32) -> Option<Self> {
+        let sideways = self.x.abs() > width * SNACK_FAR
+            || (speed.x.abs() > SNACK_FLING && speed.x * self.x > 0.);
+        if sideways {
+            return Some(Self {
+                x: width.copysign(self.x),
+                y: 0.,
+            });
+        }
+        (self.y > SNACK_DOWN || (speed.y > SNACK_FLING && self.y > 0.)).then_some(Self {
+            x: 0.,
+            y: self.y.max(0.) + SNACK_RISE,
+        })
+    }
+}
+
+/// An animated move of the snackbar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Glide {
+    from: Shift,
+    to: Shift,
+    /// It is gone at the end.
+    leaving: bool,
+}
+
+/// A press on the snackbar that may become a drag.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pull {
+    start: Shift,
+    last: Shift,
+    at: Instant,
+    speed: Shift,
+    /// The axis it follows, once it moved enough.
+    sideways: Option<bool>,
+}
+
+fn pointer_at(e: &Event<PointerEventData>) -> Shift {
+    let at = e.global_location();
+    #[expect(clippy::cast_possible_truncation, reason = "window coordinates")]
+    let at = Shift {
+        x: at.x as f32,
+        y: at.y as f32,
+    };
+    at
+}
+
 /// Floating snackbar body (positioned by the shell above the bottom bar).
+///
+/// It rises into place, stays while the pointer is on it, goes with a tap
+/// or a drag to either side or down, and by itself after 4 seconds (8 with
+/// an action).
 #[derive(Clone, PartialEq)]
 pub struct SnackView {
     pub snack: Snack,
     pub on_dismiss: Action,
-    pub hovered: State<bool>,
 }
 
 impl Component for SnackView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one gesture: rising, dragging, waiting and leaving together"
+    )]
     fn render(&self) -> impl IntoElement {
         let look = use_look();
         let p = look.palette;
-        let mut hovered = self.hovered;
+        let mut hovered = use_state(|| false);
+        let mut width = use_state(|| 0_f32);
+        let mut pull = use_state(|| None::<Pull>);
+        let mut drag = use_state(|| None::<Shift>);
+        let mut glide = use_state(|| Glide {
+            from: Shift {
+                x: 0.,
+                y: SNACK_RISE,
+            },
+            to: Shift::default(),
+            leaving: false,
+        });
+        let animation = use_animation_with_dependencies(&*glide.read(), |conf, _| {
+            conf.on_creation(OnCreation::Run);
+            conf.on_change(OnChange::Rerun);
+            AnimNum::new(0., 1.)
+                .time(SNACK_MS)
+                .function(Function::Cubic)
+                .ease(Ease::Out)
+        });
+        let moved = *glide.read();
+        let done = animation.get().value();
+        let shift = drag.read().unwrap_or(Shift {
+            x: (moved.to.x - moved.from.x).mul_add(done, moved.from.x),
+            y: (moved.to.y - moved.from.y).mul_add(done, moved.from.y),
+        });
+
+        let mut leave = move |to: Shift| {
+            if glide.peek().leaving {
+                return;
+            }
+            let from = drag.peek().unwrap_or_default();
+            drag.set(None);
+            glide.set(Glide {
+                from,
+                to,
+                leaving: true,
+            });
+        };
+        let sink = Shift {
+            x: 0.,
+            y: SNACK_RISE,
+        };
+
+        let stays = Duration::from_secs(if self.snack.action.is_some() { 8 } else { 4 });
+        let gone = self.on_dismiss.clone();
+        use_hook(move || {
+            spawn(async move {
+                let mut since = Instant::now();
+                while since.elapsed() < stays && !glide.peek().leaving {
+                    crate::backend::sleep(SNACK_TICK).await;
+                    // Whoever reads or holds it gets all its time again.
+                    if *hovered.peek() || pull.peek().is_some() {
+                        since = Instant::now();
+                    }
+                }
+                leave(sink);
+                crate::backend::sleep(Duration::from_millis(SNACK_MS)).await;
+                gone.call();
+            });
+        });
+
         let (icon, tint) = match self.snack.tone {
             SnackTone::Success => (IconName::Check, p.toast_accent),
             SnackTone::Error => (IconName::Alert, p.toast_danger),
@@ -499,24 +658,24 @@ impl Component for SnackView {
         } else {
             Icon::new(icon, 16., tint).into_element()
         };
-        let dismiss = self.on_dismiss.clone();
-        rect()
+        let body = rect()
             .horizontal()
             .content(Content::flex())
             .cross_align(Alignment::center())
             .width(Size::fill())
             .max_width(Size::px(if look.form.is_phone() { 358. } else { 328. }))
-            .min_height(Size::px(44.))
             .padding((0., 4., 0., 12.))
             .spacing(10.)
             .corner_radius(10.)
             .background(p.toast)
+            .opacity(shift.opacity(*width.read()))
             .shadow(
                 Shadow::new()
                     .y(6.)
                     .blur(20.)
                     .color(p.shadow.with_af32(0.28)),
             )
+            .cursor(CursorIcon::Pointer)
             .a11y_role(if self.snack.tone == SnackTone::Error {
                 AccessibilityRole::Alert
             } else {
@@ -528,17 +687,89 @@ impl Component for SnackView {
             } else {
                 super::Announce::Polite
             }))
-            .on_pointer_enter(move |_| hovered.set(true))
+            .on_sized(move |e: Event<SizedEventData>| width.set_if_modified(e.area.width()))
+            // A finger enters and never leaves: it holds with its press.
+            .on_pointer_enter(move |e: Event<PointerEventData>| {
+                hovered.set(matches!(e.data(), PointerEventData::Mouse(_)));
+            })
             .on_pointer_leave(move |_| hovered.set(false))
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if e.key == Key::Named(NamedKey::Escape) {
-                    dismiss.call();
+            .on_pointer_down(move |e: Event<PointerEventData>| {
+                let at = pointer_at(&e);
+                pull.set(Some(Pull {
+                    start: at,
+                    last: at,
+                    at: Instant::now(),
+                    speed: Shift::default(),
+                    sideways: None,
+                }));
+            })
+            .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
+                let Some(mut held) = *pull.peek() else {
+                    return;
+                };
+                let at = pointer_at(&e);
+                let (dx, dy) = (at.x - held.start.x, at.y - held.start.y);
+                let sideways = match held.sideways {
+                    Some(sideways) => sideways,
+                    None if dx.abs().max(dy.abs()) < SNACK_SLOP => return,
+                    None => dx.abs() > dy.abs(),
+                };
+                held.sideways = Some(sideways);
+                let now = Instant::now();
+                let dt = now.duration_since(held.at).as_secs_f32().max(1. / 240.);
+                held.speed = Shift {
+                    x: 0.2f32.mul_add(held.speed.x, 0.8 * (at.x - held.last.x) / dt),
+                    y: 0.2f32.mul_add(held.speed.y, 0.8 * (at.y - held.last.y) / dt),
+                };
+                held.last = at;
+                held.at = now;
+                pull.set(Some(held));
+                e.prevent_default();
+                drag.set(Some(if sideways {
+                    Shift { x: dx, y: 0. }
+                } else {
+                    // Up there is nowhere to go: it barely gives.
+                    Shift {
+                        x: 0.,
+                        y: if dy > 0. { dy } else { dy / 8. },
+                    }
+                }));
+            })
+            .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
+                let Some(held) = *pull.peek() else {
+                    return;
+                };
+                pull.set(None);
+                let Some(from) = *drag.peek() else {
+                    return;
+                };
+                // The release of a drag is not a tap.
+                e.prevent_default();
+                let speed = if held.at.elapsed() > Duration::from_millis(100) {
+                    Shift::default()
+                } else {
+                    held.speed
+                };
+                if let Some(to) = from.thrown(speed, *width.peek()) {
+                    leave(to);
+                } else {
+                    drag.set(None);
+                    glide.set(Glide {
+                        from,
+                        to: Shift::default(),
+                        leaving: false,
+                    });
                 }
             })
-            .child(lead)
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                leave(sink);
+            })
+            .child(super::at_least(44., lead))
             .child(
                 rect()
                     .width(Size::flex(1.))
+                    .padding((6., 0.))
                     .a11y_builder(super::hidden)
                     .child(
                         text(self.snack.message.clone(), 13., 500, p.toast_ink)
@@ -553,12 +784,18 @@ impl Component for SnackView {
                     .map(|(label, action)| SnackAction {
                         label,
                         action,
-                        dismiss: self.on_dismiss.clone(),
+                        dismiss: Action::new(move || leave(sink)),
                     }),
             )
             .maybe(self.snack.action.is_none(), |r| {
                 r.child(rect().width(Size::px(10.)))
-            })
+            });
+        rect()
+            .width(Size::fill())
+            .cross_align(Alignment::center())
+            .offset_x(shift.x)
+            .offset_y(shift.y)
+            .child(body)
     }
 }
 

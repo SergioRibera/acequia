@@ -143,7 +143,6 @@ impl Component for NetworkRow {
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(4.)
-            .width(Size::px(100.))
             .maybe(self.note == RowNote::Switching, |r| {
                 r.child(Spinner::new(14., color))
             })
@@ -156,7 +155,7 @@ impl Component for NetworkRow {
             .horizontal()
             .content(Content::flex())
             .cross_align(Alignment::center())
-            .spacing(12.)
+            .spacing(10.)
             .width(Size::fill())
             .padding((10., 4., 10., 12.))
             .background(bg)
@@ -172,32 +171,33 @@ impl Component for NetworkRow {
                     .child(
                         rect()
                             .horizontal()
-                            .content(Content::flex())
                             .cross_align(Alignment::center())
                             .spacing(6.)
-                            .width(Size::fill())
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.))
-                                    .horizontal()
-                                    .cross_align(Alignment::center())
-                                    .spacing(6.)
-                                    .child(line(
-                                        n.label.clone(),
-                                        14.,
-                                        600,
-                                        if revoked { p.ink_muted } else { p.ink },
-                                    ))
-                                    .maybe(n.attention, |r| r.child(badge(1, true, p))),
-                            )
-                            .child(status),
+                            .child(line(
+                                n.label.clone(),
+                                14.,
+                                600,
+                                if revoked { p.ink_muted } else { p.ink },
+                            ))
+                            .maybe(n.attention, |r| r.child(badge(1, true, p))),
                     )
-                    .child(line(n.detail(), 12., 400, p.ink_subtle)),
+                    .child(
+                        super::text(n.detail(), 12., 400, p.ink_subtle)
+                            .max_lines(2)
+                            .width(Size::fill()),
+                    ),
             )
-            .maybe_child(more.map(move |action| {
-                IconButton::new(IconName::More, t!("kit-options-for", label = label))
-                    .on_press(move || action.call())
-            }));
+            .child(
+                rect()
+                    .horizontal()
+                    .cross_align(Alignment::center())
+                    .spacing(4.)
+                    .child(status)
+                    .maybe_child(more.map(move |action| {
+                        IconButton::new(IconName::More, t!("kit-options-for", label = label))
+                            .on_press(move || action.call())
+                    })),
+            );
         interactive(
             el,
             state,

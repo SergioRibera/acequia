@@ -187,12 +187,14 @@ impl Component for NavRow {
             .map(self.icon, |r, i| r.child(Icon::new(i, 18., icon_ink)))
             .child(
                 rect().width(Size::flex(1.)).child(
-                    line(
+                    // Next to a long value it takes a second line.
+                    text(
                         self.label.clone(),
                         look.form.body(),
                         if self.destructive { 600 } else { 400 },
                         ink,
                     )
+                    .max_lines(2)
                     .width(Size::fill()),
                 ),
             )
@@ -347,10 +349,7 @@ impl Component for PeerRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .height(Size::px(
-                52. + crate::ui::kit::grow(look.form.body()) + crate::ui::kit::grow(12.),
-            ))
-            .padding((0., 8., 0., 12.))
+            .padding((6., 8., 6., 12.))
             .background(bg)
             .a11y_alt(format!(
                 "{}, {path}{}",
@@ -360,14 +359,23 @@ impl Component for PeerRow {
                     .map(|l| format!(", {l}"))
                     .unwrap_or_default()
             ))
-            .child(status_mark(&peer.path, p))
+            // 52 high with the padding, and more when the detail wraps.
+            .child(at_least(
+                40. + crate::ui::kit::grow(look.form.body()) + crate::ui::kit::grow(12.),
+                status_mark(&peer.path, p),
+            ))
             .child(Icon::new(device_icon(peer.kind), 18., p.ink_muted))
             .child(
                 rect()
                     .width(Size::flex(1.))
                     .child(line(peer.name.clone(), look.form.body(), 600, p.ink))
                     .maybe(!subtitle.is_empty(), |r| {
-                        r.child(line(subtitle.clone(), 12., 400, p.ink_subtle))
+                        r.child(
+                            text(subtitle.clone(), 12., 400, p.ink_subtle)
+                                .max_lines(if self.subtitle.is_some() { 2 } else { 1 })
+                                .text_overflow(TextOverflow::Clip)
+                                .width(Size::fill()),
+                        )
                     }),
             )
             .child(rect().child(line(path, 12., 400, path_color)))
@@ -591,7 +599,7 @@ impl Component for ResultRow {
             .cross_align(Alignment::center())
             .spacing(10.)
             .width(Size::fill())
-            .min_height(Size::px(52.))
+            // The 32 px tile and the padding make it 52 high at least.
             .padding((10., 12.))
             .background(if self.selected {
                 p.selection
@@ -632,6 +640,18 @@ impl Component for ResultRow {
     }
 }
 
+/// `child` centered in a box at least `height` high: what gives a row its
+/// minimum height. A row with `min_height` centers its children in their
+/// natural height, and they stick to its top.
+#[must_use]
+pub fn at_least(height: f32, child: impl IntoElement) -> Rect {
+    rect()
+        .horizontal()
+        .cross_align(Alignment::center())
+        .child(rect().height(Size::px(height)))
+        .child(child)
+}
+
 /// Connection card: status first, with its switch (Connection component).
 #[derive(Clone, PartialEq)]
 pub struct ConnectionCard {
@@ -648,7 +668,9 @@ pub struct ConnectionCard {
 
 impl Component for ConnectionCard {
     fn render(&self) -> impl IntoElement {
-        let p = use_look().palette;
+        let look = use_look();
+        let p = look.palette;
+        let reach = if look.form.is_phone() { -15. } else { 0. };
         let (title, icon, tint, bg, on, enabled) = match &self.connection {
             Connection::Connected => (
                 t!("kit-connected"),
@@ -727,17 +749,33 @@ impl Component for ConnectionCard {
                     )
                     .map(self.address.clone(), |r, address| {
                         let copy = self.on_copy.clone();
+                        // Between the indicator and the switch: a full IPv6
+                        // address takes two lines and leaves the button in.
+                        let button = if look.form.is_phone() { 48. } else { 16. };
+                        let room = look.form.content() - 144. - 4. - button;
+                        let whole = crate::ui::measure::text_width(&address, 12., 400) <= room;
                         r.child(
                             rect()
                                 .horizontal()
                                 .cross_align(Alignment::center())
                                 .spacing(4.)
-                                .child(line(address, 12., 400, p.ink_subtle))
+                                .child(if whole {
+                                    line(address, 12., 400, p.ink_subtle)
+                                } else {
+                                    text(address, 12., 400, p.ink_subtle).width(Size::px(room))
+                                })
                                 .maybe_child(copy.map(|action| {
-                                    super::IconButton::new(IconName::Copy, t!("kit-copy-address"))
+                                    // The 48 px target of phones reaches
+                                    // over the lines around the address.
+                                    rect().margin((reach, 0.)).child(
+                                        super::IconButton::new(
+                                            IconName::Copy,
+                                            t!("kit-copy-address"),
+                                        )
                                         .icon_size(12.)
                                         .compact()
-                                        .on_press(move || action.call())
+                                        .on_press(move || action.call()),
+                                    )
                                 })),
                         )
                     })

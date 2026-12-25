@@ -466,10 +466,64 @@ impl Harness {
             .poll(Duration::from_millis(4), Duration::from_millis(ms));
     }
 
+    /// Fails when a child of a row that centers its children is off the
+    /// row's middle: a row with a minimum height centers them in its
+    /// natural height, so they stick to its top.
+    pub fn assert_rows_centered(&self, board: &str) {
+        fn walk(node: &freya_testing::TestingNode, out: &mut Vec<String>) {
+            out.extend(text_of!(node.element().as_ref()));
+            for child in node.children() {
+                walk(&child, out);
+            }
+        }
+        let off = self.runner.find_many(|node, element| {
+            let row = Rect::try_downcast(element)?;
+            let layout = &row.layout.layout;
+            if layout.direction != Direction::Horizontal
+                || layout.cross_alignment != Alignment::Center
+                // Its lines are centered each on its own.
+                || layout.content.is_wrap()
+                || !node.is_visible()
+            {
+                return None;
+            }
+            let inner = node.layout().inner_area;
+            let middle = inner.min_y() + inner.height() / 2.;
+            let worst = node
+                .children()
+                .iter()
+                .map(|child| {
+                    let area = child.layout().area;
+                    area.min_y() + area.height() / 2. - middle
+                })
+                .fold(
+                    0_f32,
+                    |worst, off| {
+                        if off.abs() > worst.abs() { off } else { worst }
+                    },
+                );
+            (worst.abs() > 1.).then(|| {
+                let mut texts = Vec::new();
+                walk(&node, &mut texts);
+                format!("{worst} px: {texts:?}")
+            })
+        });
+        assert!(off.is_empty(), "{board}: rows off their middle: {off:#?}");
+    }
+
     /// Writes the current frame to `<SCREENSHOT_DIR>/<name>.png`.
     pub fn shot(&mut self, name: &str) -> PathBuf {
         self.settle();
+        let announces = self.runner.find(|_, element| {
+            let role = element.accessibility().builder.role();
+            matches!(role, AccessibilityRole::Status | AccessibilityRole::Alert).then_some(())
+        });
+        if announces.is_some() {
+            // A snackbar rises into place.
+            self.wait(260);
+        }
         self.assert_no_glyphs(name);
+        self.assert_rows_centered(name);
         // TEXTS_DIR keeps the texts of each board, to compare with Penpot.
         if let Ok(dir) = std::env::var("TEXTS_DIR") {
             let _ = std::fs::create_dir_all(&dir);
@@ -597,6 +651,23 @@ impl Harness {
             self.wait(step_ms);
         }
         self.runner.release_touch((x * s, (y + dy) * s));
+        self.settle();
+    }
+
+    /// Drags with the mouse by (`dx`, `dy`) logical pixels in `steps`
+    /// moves, `step_ms` apart, and lets go.
+    pub fn drag_mouse(&mut self, from: (f64, f64), by: (f64, f64), steps: u32, step_ms: u64) {
+        let s = self.scale;
+        let (x, y) = from;
+        self.runner.move_cursor((x * s, y * s));
+        self.runner.press_cursor((x * s, y * s));
+        for i in 1..=steps {
+            let part = f64::from(i) / f64::from(steps);
+            self.runner
+                .move_cursor((by.0.mul_add(part, x) * s, by.1.mul_add(part, y) * s));
+            self.wait(step_ms);
+        }
+        self.runner.release_cursor(((x + by.0) * s, (y + by.1) * s));
         self.settle();
     }
 

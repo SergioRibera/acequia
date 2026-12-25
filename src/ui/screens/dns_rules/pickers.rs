@@ -322,12 +322,7 @@ impl Component for DnsRuleUntilScreen {
             options = options
                 .child(RadioOption::new(current == end, label).on_press(move || choose(end)));
         }
-        let mut body = vec![
-            card(p)
-                .padding((14., 12., 0., 12.))
-                .child(options)
-                .into_element(),
-        ];
+        let mut body = vec![card(p).padding((4., 12.)).child(options).into_element()];
         let past = written.is_some_and(|at| at <= clock.now());
         if current == End::Date {
             body.push(section(t!("dns-rules-a-date"), p).into_element());
