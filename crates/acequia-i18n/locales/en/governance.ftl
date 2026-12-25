@@ -101,14 +101,14 @@ governance-fails-requirements = { $failing ->
         [one] Fails 1 requirement
        *[other] Fails { $failing } requirements
     }
-governance-rules-not-applying = { $rules_affected ->
-        [one] 1 rule doesn't apply to this device meanwhile.
-       *[other] { $rules_affected } rules don't apply to this device meanwhile.
-    }
+governance-rules-not-applying = Rules that ask for them don't apply to this device meanwhile.
 governance-owner-in-groups = { $owner }'s, in { $groups }
 governance-groups-joiner = {" "}and{" "}
-governance-on-suffix = {""} on
 governance-search-devices = Search devices
 governance-search-to-find-others = These are the first 50. Search to find others.
 governance-choose-another-rule = Choose another rule
 governance-no-rules-yet = There are no rules yet.
+governance-nothing-reported = It hasn't reported anything
+governance-nothing-reported-why = Devices only report what a rule asks of them.
+governance-stale-report = Its report is too old
+governance-stale-report-why = Until it connects and reports again, it counts as not meeting any requirement.

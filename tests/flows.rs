@@ -30,6 +30,8 @@ mod admin;
 mod analytics;
 #[path = "flows/asks.rs"]
 mod asks;
+#[path = "flows/checks.rs"]
+mod checks;
 #[path = "flows/dns_lists.rs"]
 mod dns_lists;
 #[path = "flows/dns_rules.rs"]

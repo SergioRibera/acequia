@@ -83,6 +83,10 @@ pub const ADMIN_TIMEOUT: Duration = Duration::from_secs(8);
 /// before answering it unanswered.
 pub const PING_WAIT: Duration = Duration::from_secs(3);
 
+/// How long the node looks at the device's posture checks for
+/// [`Request::DeviceChecks`].
+pub const DEVICE_CHECKS_WAIT: Duration = Duration::from_secs(8);
+
 /// Admin calls the service relays at once; more are answered
 /// [`IpcError::Busy`].
 pub const MAX_ADMIN_IN_FLIGHT: usize = 8;

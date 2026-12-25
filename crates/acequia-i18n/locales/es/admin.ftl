@@ -149,3 +149,4 @@ admin-provider-detail = { $place }, { $count ->
     }
 admin-providers-are-set-on-the-server = Los proveedores se configuran en el servidor. Las cuentas nunca se unen solas por email.
 admin-no-providers = Nadie entra con un proveedor: las personas se suman con invitaciones. Los proveedores se configuran en el servidor.
+admin-device-requirements = Requisitos que cumple

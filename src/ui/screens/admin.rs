@@ -1177,6 +1177,9 @@ impl Component for PersonDeviceScreen {
                     rows(
                         p,
                         vec![
+                            NavRow::new(IconName::ShieldCheck, t!("admin-device-requirements"))
+                                .on_press(move || store.go(Route::DevicePosture(device_id)))
+                                .into_element(),
                             NavRow::new(IconName::Trash, t!("admin-revoke-device"))
                                 .destructive()
                                 .on_press(move || confirm.set(true))

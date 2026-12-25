@@ -67,6 +67,7 @@ impl Draft {
                 ports: vec![],
                 schedule: None,
                 requires: vec![],
+                client_version: crate::backend::app_version(),
                 kind: RuleKind::Visual,
                 source: None,
                 version: 0,
@@ -563,10 +564,9 @@ impl Component for EditorScreen {
                     value: if rule.requires.is_empty() {
                         t!("rules-none").into()
                     } else {
-                        requirements(&rule.requires)
+                        requirements(&rule.requires, Some(rule.client_version))
                     },
-                    helper: (!rule.requires.is_empty())
-                        .then(|| t!("rules-3-of-don-t-meet-them", value = devices.max(3))),
+                    helper: None,
                     helper_color: None,
                     on_press: Action::new(move || store.go(Route::PickPosture)),
                 }
@@ -796,7 +796,7 @@ pub fn sentence_of(rule: &Rule) -> String {
     if !rule.requires.is_empty() {
         parts.push(t!(
             "rules-only-with",
-            value = requirements(&rule.requires).to_lowercase()
+            value = requirements(&rule.requires, Some(rule.client_version)).to_lowercase()
         ));
     }
     let mut s = parts.join(", ");

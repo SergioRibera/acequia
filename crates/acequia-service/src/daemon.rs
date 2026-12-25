@@ -92,7 +92,7 @@ use crate::dataplane::{Attach, DataPlane, RelayTarget};
 use crate::engine::PeerRequest;
 use crate::ipc::{Caller, Gate, IpcHandler, IpcService, access_policy};
 use crate::logs::LogRing;
-use crate::posture::{HostPosture, PostureProbe};
+use crate::posture::{DeviceChecks, HostPosture, PostureProbe};
 use crate::state::{
     AccountId, Identity, NetworkPrefs, NetworkStore, Operator, Prefs, SavedNetwork, StateDir,
     StateError,
@@ -203,6 +203,7 @@ pub struct Daemon {
     commands: mpsc::Sender<Command>,
     shared: Arc<Shared>,
     updates: Arc<Updates>,
+    checks: DeviceChecks,
     task: JoinHandle<()>,
     server: SystemServer,
     runtime: Handle,
@@ -221,7 +222,7 @@ impl Daemon {
         data_plane: D,
         logs: Arc<LogRing>,
     ) -> Result<Self, DaemonError> {
-        Self::start_with(settings, data_plane, logs, Arc::new(HostPosture::default())).await
+        Self::start_with(settings, data_plane, logs, Arc::new(HostPosture)).await
     }
 
     /// [`Daemon::start`] with the posture the node reports taken from
@@ -273,9 +274,12 @@ impl Daemon {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let runtime = Handle::current();
         let updates = start_updates(&settings, &shared).await;
+        let posture_wake = Arc::new(Notify::new());
+        let checks = DeviceChecks::new(Arc::clone(&posture), Arc::clone(&posture_wake));
         let handler = IpcHandler::new(
             Arc::clone(&shared),
             Arc::clone(&updates),
+            checks.clone(),
             commands.clone(),
             runtime.clone(),
         );
@@ -327,7 +331,7 @@ impl Daemon {
             session_tasks: JoinSet::new(),
             admin_calls: JoinSet::new(),
             posture,
-            posture_wake: Arc::new(Notify::new()),
+            posture_wake,
             joining_name: None,
             adding: None,
             asides: JoinSet::new(),
@@ -361,6 +365,7 @@ impl Daemon {
             commands,
             shared,
             updates,
+            checks,
             task,
             server,
             runtime,
@@ -374,6 +379,7 @@ impl Daemon {
         IpcHandler::new(
             Arc::clone(&self.shared),
             Arc::clone(&self.updates),
+            self.checks.clone(),
             self.commands.clone(),
             self.runtime.clone(),
         )

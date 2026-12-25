@@ -102,3 +102,7 @@ edited; a later entry that changes one says so.
 <a id="12-25-dns-switch-under-the-lock"></a>
 
 - **2026-12-25 — The DNS filter's switch is locked in the app when the connection is.** The service already refused to stop filtering while the organization keeps the connection on, but the app offered the switch and failed. It shows locked, says that the organization keeps it on, and no longer links to a policy page that never existed.
+
+<a id="12-25-links-bring-the-browser-to-the-front"></a>
+
+- **2026-12-25 — Links carry an activation token.** A Wayland compositor raises another app's window only with a token asked for by the window that has the focus, and winit's own request sends no input serial, which niri refuses. istmo-opener asks for it with the popover's connection and hands it to the portal; the tray app gives the opener and the sign-in one `ActivationSource` that asks on the window's thread. A closed popover answers no token and the link opens as before.

@@ -10,6 +10,27 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Added
+
+- Settings, "Requirements of this device": what this device meets of what a
+  rule can ask for (system up to date, disk encrypted, screen lock,
+  firewall, acequia version), which ones are asked for and how to fix them.
+- Administrators open a person's device and see the requirements it meets.
+- The oldest acequia version a rule takes is written in the rule.
+- Computers with macOS and Windows report every requirement, and Linux
+  reports the screen lock. Before, rules that asked for them left those
+  computers out.
+
+### Fixed
+
+- Links and the sign-in page bring the browser to the front on Wayland;
+  they opened behind, on another workspace.
+- The firewall of NixOS, and others that jump to chains of their own, is
+  recognized.
+- "Check now" compares the version of acequia with the one asked for.
+- The rule editor no longer shows made-up counts of devices that meet the
+  requirements.
+
 ## [0.1.4] - 2026-12-25
 
 ### Added

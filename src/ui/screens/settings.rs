@@ -98,6 +98,9 @@ impl Component for SettingsScreen {
                 .trailing(Trailing::Count(devices))
                 .on_press(move || store.go(Route::MyDevices))
                 .into_element(),
+            NavRow::new(IconName::ShieldCheck, t!("checks-title"))
+                .on_press(move || store.go(Route::DeviceChecks))
+                .into_element(),
             NavRow::new(IconName::Send, t!("asks-mine"))
                 .on_press(move || store.go(Route::MyAsks))
                 .into_element(),

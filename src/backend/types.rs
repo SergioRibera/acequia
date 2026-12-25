@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use acequia_core::ClientVersion;
 use acequia_i18n::t;
 
 pub use acequia_core::control::{Reauthentication, Suspension};
@@ -555,6 +556,24 @@ impl PostureCheck {
             Self::ClientVersion => t!("backend-acequia-up-to-date"),
         }
     }
+
+    /// What the person does to meet it.
+    #[must_use]
+    pub fn how_to(self) -> &'static str {
+        match self {
+            Self::OsCurrent => t!("backend-install-system-s-pending-updates"),
+            Self::DiskEncrypted => t!("backend-encrypt-system-disk-luks-filevault-or"),
+            Self::ScreenLock => t!("backend-turn-on-screen-lock-with-password"),
+            Self::Firewall => t!("backend-turn-on-system-firewall"),
+            Self::ClientVersion => t!("backend-update-acequia"),
+        }
+    }
+}
+
+/// This app's version, the minimum a new version requirement asks for.
+#[must_use]
+pub fn app_version() -> ClientVersion {
+    env!("CARGO_PKG_VERSION").parse().unwrap_or_default()
 }
 
 /// Why the member cannot reach something (P28).
@@ -563,7 +582,6 @@ pub struct SelfExplanation {
     pub target: String,
     pub unmet: Vec<PostureCheck>,
     pub how_to: String,
-    pub settings_label: String,
     pub schedule: Option<String>,
 }
 
@@ -1063,6 +1081,9 @@ pub struct Rule {
     pub ports: Vec<PortRange>,
     pub schedule: Option<Schedule>,
     pub requires: Vec<PostureCheck>,
+    /// The oldest acequia [`PostureCheck::ClientVersion`] takes, when
+    /// `requires` has it.
+    pub client_version: ClientVersion,
     pub kind: RuleKind,
     pub source: Option<String>,
     pub version: u64,
@@ -1418,17 +1439,41 @@ pub struct Share {
     pub used_by: String,
 }
 
+/// One check as a device last reported it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PostureItem {
     pub check: PostureCheck,
     pub detail: String,
-    pub meets: bool,
+    /// `None`: not reported, or only a rule can tell (the version).
+    pub meets: Option<bool>,
+}
+
+/// One check of this device, looked at now.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeviceCheck {
+    pub check: PostureCheck,
+    /// `None` when this device cannot tell; a rule counts that as unmet.
+    pub meets: Option<bool>,
+    /// A rule that covers this device asks for it.
+    pub required: bool,
+    /// The version it has and the one asked for.
+    pub detail: Option<String>,
+}
+
+impl DeviceCheck {
+    /// Keeps a rule from applying to this device.
+    #[must_use]
+    pub fn fails(&self) -> bool {
+        self.required && self.meets != Some(true)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DevicePosture {
     pub device: String,
     pub items: Vec<PostureItem>,
-    pub reported: Ago,
-    pub rules_affected: u32,
+    /// `None`: it never reported.
+    pub reported: Option<Ago>,
+    /// Too old to count: every requirement fails until the next one.
+    pub stale: bool,
 }

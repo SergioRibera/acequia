@@ -75,6 +75,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::RecordDnsHistory { .. } => CHANGE_WAIT,
         Request::Admin(_) | Request::LinkLogin(_) => ADMIN_WAIT,
         Request::Ping { .. } => crate::PING_WAIT,
+        Request::DeviceChecks => crate::DEVICE_CHECKS_WAIT,
         Request::Join(_) | Request::Enroll(_) => RESOLVE_WAIT.saturating_add(CHANGE_WAIT),
         Request::Enrollment(_) | Request::LoginStart(_) => RESOLVE_WAIT.saturating_add(ADMIN_WAIT),
     };

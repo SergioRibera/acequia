@@ -4,6 +4,7 @@ pub mod admin;
 pub mod analytics;
 pub mod asks;
 pub mod background;
+pub mod checks;
 pub mod disclosure;
 pub mod dns;
 pub mod dns_lists;
@@ -60,6 +61,7 @@ pub fn screen(route: &Route) -> Element {
         Route::Settings => settings::SettingsScreen.into_element(),
         Route::Account => settings::AccountScreen.into_element(),
         Route::MyAsks => asks::MyAsksScreen.into_element(),
+        Route::DeviceChecks => checks::DeviceChecksScreen.into_element(),
         Route::Asks => asks::AsksScreen.into_element(),
         Route::Ask(ask) => asks::AskScreen { ask: *ask }.into_element(),
         Route::MyDevices => settings::MyDevicesScreen.into_element(),

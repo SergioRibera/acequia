@@ -54,6 +54,8 @@ pub enum Route {
     MyDevices,
     /// What this person asked administrators for.
     MyAsks,
+    /// Requisitos de este dispositivo.
+    DeviceChecks,
     /// N19 Ajustes, Redes.
     Networks,
     /// N08 and its dialog N10.

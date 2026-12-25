@@ -36,12 +36,12 @@ use super::state::{Context, Directory, Refs, RuleSlot};
 use super::summary;
 use crate::backend::mock::describe_ports;
 use crate::backend::types::{
-    self as app, AdminOverview, ChangeRequest, DevicePosture, ExitApproval, ExitNodeAdmin,
-    Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite, InviteFor, InviteState,
-    InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page, PickScope, PolicyVersion, PostureCheck,
-    PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary,
-    Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share, StaleInfo,
-    Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
+    self as app, AdminOverview, ChangeRequest, DeviceCheck, DevicePosture, ExitApproval,
+    ExitNodeAdmin, Explanation, GroupDetail, GroupSummary, HistoryFilter, Invite, InviteFor,
+    InviteState, InviteUses, Mailbox, Moment, MyDevice, NewInvite, Page, PickScope, PolicyVersion,
+    PostureCheck, PostureItem, Preview, RequestDetail, RequestStatus, Role, RoleDetail, RoleMember,
+    RoleSummary, Rule, RuleFilter, RuleList, SearchHit, SearchResults, SelfExplanation, Share,
+    StaleInfo, Submitted, Target, TargetKind, UserDetail, UserState, UserSummary,
 };
 use crate::backend::{BackendError, IdentitySettings, Pending, Provider};
 
@@ -2228,21 +2228,23 @@ fn posture_items(view: &core::PostureView) -> Vec<PostureItem> {
         .into_iter()
         .map(|kind| {
             let value = view.values.iter().find(|v| v.kind() == kind);
-            let meets = view.satisfied.iter().any(|c| c.kind() == kind) && !view.stale;
-            let detail = match value {
-                None => t!("backend-not-reported").to_owned(),
-                Some(acequia_core::PostureValue::ClientVersion(v)) => v.to_string(),
+            let (detail, meets) = match value {
+                None => (t!("backend-not-reported").to_owned(), None),
+                Some(acequia_core::PostureValue::ClientVersion(v)) => (v.to_string(), None),
                 Some(
                     acequia_core::PostureValue::OsCurrent(on)
                     | acequia_core::PostureValue::DiskEncrypted(on)
                     | acequia_core::PostureValue::ScreenLock(on)
                     | acequia_core::PostureValue::Firewall(on),
-                ) => if *on {
-                    t!("backend-yes")
-                } else {
-                    t!("backend-no")
-                }
-                .to_owned(),
+                ) => (
+                    if *on {
+                        t!("backend-yes")
+                    } else {
+                        t!("backend-no")
+                    }
+                    .to_owned(),
+                    Some(*on),
+                ),
             };
             PostureItem {
                 check: app_kind(kind),
@@ -2263,8 +2265,10 @@ pub(super) fn posture(admin: &Admin, device: app::DeviceId) -> Pending<DevicePos
         Ok(DevicePosture {
             device: a.names(None, |n| n.dir.device_name(remote)).await,
             items: posture_items(&view),
-            reported: app::Ago(u64::try_from(view.age.unwrap_or(0)).unwrap_or(0)),
-            rules_affected: 0,
+            reported: view
+                .age
+                .map(|age| app::Ago(u64::try_from(age).unwrap_or(0))),
+            stale: view.stale,
         })
     })
 }
@@ -2330,18 +2334,7 @@ pub(super) fn my_devices(
 }
 
 fn how_to(unmet: &[PostureCheck]) -> String {
-    let steps: Vec<&str> = unmet
-        .iter()
-        .map(|check| match check {
-            PostureCheck::OsCurrent => t!("backend-install-system-s-pending-updates"),
-            PostureCheck::DiskEncrypted => {
-                t!("backend-encrypt-system-disk-luks-filevault-or")
-            }
-            PostureCheck::ScreenLock => t!("backend-turn-on-screen-lock-with-password"),
-            PostureCheck::Firewall => t!("backend-turn-on-system-firewall"),
-            PostureCheck::ClientVersion => t!("backend-update-acequia"),
-        })
-        .collect();
+    let steps: Vec<&str> = unmet.iter().map(|check| check.how_to()).collect();
     steps.join(" ")
 }
 
@@ -2363,7 +2356,6 @@ fn self_explanation(target: String, access: &core::SelfAccess) -> SelfExplanatio
         target,
         how_to: how_to(&unmet),
         unmet,
-        settings_label: t!("backend-open-settings").to_owned(),
         schedule,
     }
 }
@@ -2410,26 +2402,139 @@ pub(super) fn explain_self(
     })
 }
 
-/// What this device lacks of what the coordinator asks for.
-pub(super) fn check_posture(
+/// This device's checks as it sees them now (`report`), with those its
+/// organization's rules ask for: `asked` is what the coordinator last told
+/// the device, for when it cannot be asked.
+pub(super) fn device_checks(
     admin: &Admin,
-    required: Vec<acequia_core::CheckKind>,
-) -> Pending<SelfExplanation> {
+    report: acequia_core::PostureReport,
+    asked: Vec<acequia_core::CheckKind>,
+) -> Pending<Vec<DeviceCheck>> {
     admin.run(async move |a| {
-        let AdminReply::Posture(view) = a.call(AdminCall::MyPosture).await? else {
-            return Err(unexpected());
+        let required = match a.call(AdminCall::MyRequirements).await {
+            Ok(AdminReply::MyRequirements(checks)) => Some(checks),
+            Ok(_) => return Err(unexpected()),
+            Err(error) => {
+                log::debug!("the requirements are the last known: {error}");
+                None
+            }
         };
-        let unmet: Vec<PostureCheck> = required
-            .iter()
-            .filter(|kind| view.stale || !view.satisfied.iter().any(|c| c.kind() == **kind))
-            .map(|kind| app_kind(*kind))
-            .collect();
-        Ok(SelfExplanation {
-            target: t!("backend-this-device").to_owned(),
-            how_to: how_to(&unmet),
-            unmet,
-            settings_label: t!("backend-open-settings").to_owned(),
-            schedule: None,
-        })
+        Ok(own_checks(&report, required.as_deref(), &asked))
     })
+}
+
+fn own_checks(
+    report: &acequia_core::PostureReport,
+    required: Option<&[acequia_core::PostureCheck]>,
+    asked: &[acequia_core::CheckKind],
+) -> Vec<DeviceCheck> {
+    acequia_core::CheckKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let value = report.values.iter().find(|value| value.kind() == kind);
+            let oldest = required
+                .into_iter()
+                .flatten()
+                .filter_map(|check| match check {
+                    acequia_core::PostureCheck::ClientVersion(min) => Some(*min),
+                    acequia_core::PostureCheck::OsCurrent
+                    | acequia_core::PostureCheck::DiskEncrypted
+                    | acequia_core::PostureCheck::ScreenLock
+                    | acequia_core::PostureCheck::Firewall => None,
+                })
+                .max();
+            let (meets, detail) = match value {
+                None => (None, None),
+                Some(acequia_core::PostureValue::ClientVersion(version)) => (
+                    Some(oldest.is_none_or(|oldest| *version >= oldest)),
+                    Some(oldest.map_or_else(
+                        || version.to_string(),
+                        |oldest| t!("backend-version-of", version = version, oldest = oldest),
+                    )),
+                ),
+                Some(
+                    acequia_core::PostureValue::OsCurrent(on)
+                    | acequia_core::PostureValue::DiskEncrypted(on)
+                    | acequia_core::PostureValue::ScreenLock(on)
+                    | acequia_core::PostureValue::Firewall(on),
+                ) => (Some(*on), None),
+            };
+            DeviceCheck {
+                check: app_kind(kind),
+                meets,
+                required: required.map_or_else(
+                    || asked.contains(&kind),
+                    |checks| checks.iter().any(|check| check.kind() == kind),
+                ),
+                detail,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use acequia_core::{CheckKind, ClientVersion, PostureReport, PostureValue};
+
+    use super::*;
+
+    fn told(values: Vec<PostureValue>) -> PostureReport {
+        PostureReport {
+            values,
+            collected_at: 0,
+        }
+    }
+
+    fn find(checks: &[DeviceCheck], check: PostureCheck) -> &DeviceCheck {
+        checks
+            .iter()
+            .find(|found| found.check == check)
+            .expect("every check is listed")
+    }
+
+    #[test]
+    fn an_older_version_than_the_newest_asked_for_fails() {
+        let report = told(vec![PostureValue::ClientVersion(ClientVersion::new(
+            0, 1, 5,
+        ))]);
+        let asked = |versions: &[ClientVersion]| {
+            let required: Vec<_> = versions
+                .iter()
+                .map(|version| acequia_core::PostureCheck::ClientVersion(*version))
+                .collect();
+            find(
+                &own_checks(&report, Some(&required), &[]),
+                PostureCheck::ClientVersion,
+            )
+            .fails()
+        };
+        assert!(!asked(&[]));
+        assert!(!asked(&[ClientVersion::new(0, 1, 5)]));
+        assert!(asked(&[
+            ClientVersion::new(0, 1, 4),
+            ClientVersion::new(0, 1, 6)
+        ]));
+    }
+
+    #[test]
+    fn what_the_device_cannot_tell_fails_only_when_asked_for() {
+        let report = told(vec![PostureValue::DiskEncrypted(false)]);
+        let checks = own_checks(
+            &report,
+            Some(&[acequia_core::PostureCheck::ScreenLock]),
+            &[],
+        );
+        let lock = find(&checks, PostureCheck::ScreenLock);
+        assert_eq!((lock.meets, lock.fails()), (None, true));
+        let disk = find(&checks, PostureCheck::DiskEncrypted);
+        assert_eq!((disk.meets, disk.fails()), (Some(false), false));
+        assert!(!find(&checks, PostureCheck::Firewall).fails());
+    }
+
+    #[test]
+    fn the_last_known_requirements_count_without_the_coordinator() {
+        let checks = own_checks(&told(Vec::new()), None, &[CheckKind::Firewall]);
+        assert!(find(&checks, PostureCheck::Firewall).required);
+        assert!(!find(&checks, PostureCheck::ScreenLock).required);
+    }
 }

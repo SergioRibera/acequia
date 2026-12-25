@@ -104,3 +104,4 @@ network-firewall-is-off = el firewall está apagado
 network-acequia-is-out-of-date = acequia está desactualizado
 network-couldn-t-connect = No se pudo conectar: { $err }
 network-couldn-t-disconnect = No se pudo desconectar: { $err }
+network-see-requirements = Ver los requisitos

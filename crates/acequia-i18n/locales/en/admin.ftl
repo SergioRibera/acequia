@@ -158,3 +158,4 @@ admin-provider-detail = { $place }, { $count ->
     }
 admin-providers-are-set-on-the-server = Providers are set in the server's configuration. Accounts are never joined by email on their own.
 admin-no-providers = Nobody signs in with a provider: people join with invitations. Providers are set in the server's configuration.
+admin-device-requirements = Requirements it meets

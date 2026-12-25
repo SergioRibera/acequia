@@ -615,6 +615,7 @@ async fn admin_calls_notices_and_posture_need_the_operator() {
     for request in [
         Request::Admin(Box::new(AdminCall::WhoAmI)),
         Request::Posture,
+        Request::DeviceChecks,
     ] {
         assert_eq!(
             ask(other.clone(), request.clone()).await,

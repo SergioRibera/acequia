@@ -6,8 +6,8 @@ use acequia_i18n::t;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use acequia_core::OrgId;
 use acequia_core::control::admin as core;
-use acequia_core::{ClientVersion, OrgId};
 
 use super::state::{Directory, Ids, RuleSlot, short};
 use crate::backend::BackendError;
@@ -15,7 +15,7 @@ use crate::backend::clock::describe_schedule;
 use crate::backend::mock::{describe_ports, describe_rule};
 use crate::backend::types::{
     self as app, Ago, Condition, DiffRow, Effect, Field, FieldError, Impact, PortRange,
-    PostureCheck, Protocol, Rule, RuleKind, Selector, Target, Verdict, Warning,
+    PostureCheck, Protocol, Rule, RuleKind, Selector, Target, Verdict, Warning, app_version,
 };
 
 /// Seconds since the Unix epoch now.
@@ -210,6 +210,7 @@ impl Names<'_> {
                     ports: Vec::new(),
                     schedule: None,
                     requires: Vec::new(),
+                    client_version: app_version(),
                     kind: RuleKind::Advanced,
                     source: Some(source.clone()),
                     version: summary.version.unwrap_or(0),
@@ -224,19 +225,18 @@ impl Names<'_> {
     /// A rule as written, with the id it has (or will have).
     pub(super) fn spec(&mut self, id: Option<acequia_core::RuleId>, rule: &core::RuleSpec) -> Rule {
         let id = id.map_or(app::RuleId(0), |id| self.ids.rule(RuleSlot::Id(id)));
-        let mut requires = Vec::new();
-        for check in &rule.requires {
-            requires.push(match check {
-                acequia_core::PostureCheck::OsCurrent => PostureCheck::OsCurrent,
-                acequia_core::PostureCheck::DiskEncrypted => PostureCheck::DiskEncrypted,
-                acequia_core::PostureCheck::ScreenLock => PostureCheck::ScreenLock,
-                acequia_core::PostureCheck::Firewall => PostureCheck::Firewall,
-                acequia_core::PostureCheck::ClientVersion(min) => {
-                    self.ids.client_versions.insert(id, *min);
-                    PostureCheck::ClientVersion
-                }
-            });
-        }
+        let client_version = rule
+            .requires
+            .iter()
+            .filter_map(|check| match check {
+                acequia_core::PostureCheck::ClientVersion(min) => Some(*min),
+                acequia_core::PostureCheck::OsCurrent
+                | acequia_core::PostureCheck::DiskEncrypted
+                | acequia_core::PostureCheck::ScreenLock
+                | acequia_core::PostureCheck::Firewall => None,
+            })
+            .max()
+            .unwrap_or_else(app_version);
         Rule {
             id,
             name: rule.name.clone(),
@@ -250,7 +250,8 @@ impl Names<'_> {
             reaches: self.selector(&rule.reaches),
             ports: rule.ports.iter().copied().map(port).collect(),
             schedule: rule.schedule.as_ref().map(Into::into),
-            requires,
+            requires: rule.requires.iter().copied().map(app_check).collect(),
+            client_version,
             kind: RuleKind::Visual,
             source: None,
             version: 0,
@@ -263,12 +264,6 @@ impl Names<'_> {
     /// The coordinator's form of a rule the editor built. Ports and the
     /// schedule must have passed [`validate`].
     pub(super) fn spec_back(&self, rule: &Rule) -> core::RuleSpec {
-        let version = self
-            .ids
-            .client_versions
-            .get(&rule.id)
-            .copied()
-            .unwrap_or_else(app_version);
         core::RuleSpec {
             name: rule.name.clone(),
             description: rule.description.clone(),
@@ -290,7 +285,7 @@ impl Names<'_> {
                     PostureCheck::ScreenLock => acequia_core::PostureCheck::ScreenLock,
                     PostureCheck::Firewall => acequia_core::PostureCheck::Firewall,
                     PostureCheck::ClientVersion => {
-                        acequia_core::PostureCheck::ClientVersion(version)
+                        acequia_core::PostureCheck::ClientVersion(rule.client_version)
                     }
                 })
                 .collect(),
@@ -525,6 +520,7 @@ pub(super) fn finding_rule(finding: &core::Finding) -> Rule {
             .collect(),
         schedule: None,
         requires: Vec::new(),
+        client_version: app_version(),
         kind: RuleKind::Advanced,
         source: None,
         version: 0,
@@ -532,12 +528,6 @@ pub(super) fn finding_rule(finding: &core::Finding) -> Rule {
         pending: None,
         error: None,
     }
-}
-
-/// This app's version, the minimum a new `client-version` check asks for.
-#[must_use]
-pub(super) fn app_version() -> ClientVersion {
-    env!("CARGO_PKG_VERSION").parse().unwrap_or_default()
 }
 
 fn check_label(check: acequia_core::PostureCheck) -> String {

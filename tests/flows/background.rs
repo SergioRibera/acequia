@@ -131,6 +131,7 @@ fn settings_survive_a_restart() {
         h.click("Ajustes");
         assert!(h.has("Segundo plano"), "{:?}", h.texts());
         assert!(h.has("VPN siempre activa") && h.has("Desactivada"));
+        h.reveal("Oscuro");
         h.click("Oscuro");
         h.click_toggle_of("Avisos de acequia");
     }

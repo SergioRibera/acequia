@@ -132,7 +132,7 @@ read without extra privileges on each OS:
 
 | Check | Meaning | Sources |
 |---|---|---|
-| `os-current` | security updates installed within 30 days | Windows Update API, macOS softwareupdate history, distro package manager metadata, Android security patch level, iOS version |
+| `os-current` | updated within 30 days (45 on Windows, 90 for a phone's patch level) | Windows Update API, macOS softwareupdate history, distro package manager metadata, Android security patch level, iOS version |
 | `disk-encrypted` | system volume encrypted | BitLocker, FileVault, LUKS on the root device, mobile always-on encryption |
 | `screen-lock` | lock with password, PIN or biometrics | OS policy APIs, Android KeyguardManager, iOS LAContext |
 | `firewall` | OS firewall on (computers only) | Windows Firewall, macOS ALF, nftables/firewalld |
@@ -366,7 +366,7 @@ A request records its base version. When the approver opens it:
 |---|---|
 | Effect | Segmented "Permitir / Bloquear". Block hides ports, schedule stays (a block can be timed), posture is hidden (blocks apply to every device). |
 | Quién | Chips plus "Agregar"; "Excepto" adds red-outlined exception chips. Helper with live counts. |
-| Requisitos del dispositivo | Value field opening P08; helper "3 de los 48 no cumplen hoy". |
+| Requisitos del dispositivo | Value field opening P08; devices only report what a rule asks for, so no count of who meets it. |
 | Puede acceder a | Chips plus "Agregar"; picker P05 with sections Atajos (Sus propios dispositivos, Toda la organización), Internet por un exit node, Otras organizaciones grouped by partner. |
 | Puertos | Value field opening P06: presets (SSH 22, HTTPS 443, HTTP 80, RDP 3389, VNC 5900, SMB 445, PostgreSQL 5432, MySQL 3306, DNS 53, Ping) and custom TCP/UDP ranges. |
 | Cuándo | Value field opening P07: "Siempre / Solo en horario", day toggles, from/to, time zone (organization default), "Activa ahora" status with the next change. |
@@ -474,7 +474,7 @@ Page **07 Admin - Reglas de acceso**. Desktop tray, 360 by 600:
 | P05 Selector - puede acceder a | Sus propios dispositivos, organization, exit nodes, partner section with badge |
 | P06 Selector - puertos | Presets and custom ranges |
 | P07 Selector - horario | Days, hours, time zone, active-now card |
-| P08 Selector - requisitos del dispositivo | Five checks with switches, compliance count, staleness note |
+| P08 Selector - requisitos del dispositivo | Five checks with switches, the oldest version allowed when the version is asked for, staleness note |
 | P09 Regla - errores | Field errors and "no effect" warning |
 | P10 Revisar cambios | Diff, impact, examples, direct apply (one member) |
 | P11 Revisar cambios - pierden acceso | Block review, losses, "Gana sobre", send for approval |

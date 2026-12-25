@@ -32,9 +32,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use acequia_core::control::admin::AdminCall;
 use acequia_ipc::{
-    ADMIN_TIMEOUT, Access, InvitePreview, IpcError, Join, LocalNetwork, MAX_ADMIN_REQUEST_BYTES,
-    MAX_LOG_LINES, MAX_MESSAGE_BYTES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Reply,
-    Request, Response, Topics, codec,
+    ADMIN_TIMEOUT, Access, DEVICE_CHECKS_WAIT, InvitePreview, IpcError, Join, LocalNetwork,
+    MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_MESSAGE_BYTES, MAX_PEERS_PAGE, MAX_REQUEST_BYTES,
+    PROTOCOL_VERSION, Reply, Request, Response, Topics, codec,
 };
 use acequia_session::CoordinatorResolver;
 use acequia_tunnel::account::LoginCommand;
@@ -44,6 +44,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::daemon::{Change, Command, NetworkChange, Shared};
+use crate::posture::DeviceChecks;
 use crate::state::AccountId;
 
 /// Largest topics message a subscriber may send.
@@ -132,6 +133,7 @@ pub(crate) fn topics(bytes: &[u8]) -> Option<Topics> {
 pub struct IpcHandler {
     shared: Arc<Shared>,
     updates: Arc<Updates>,
+    checks: DeviceChecks,
     commands: mpsc::Sender<Command>,
     runtime: Handle,
     denials: Arc<DenialLog>,
@@ -141,12 +143,14 @@ impl IpcHandler {
     pub(crate) fn new(
         shared: Arc<Shared>,
         updates: Arc<Updates>,
+        checks: DeviceChecks,
         commands: mpsc::Sender<Command>,
         runtime: Handle,
     ) -> Self {
         Self {
             shared,
             updates,
+            checks,
             commands,
             runtime,
             denials: Arc::default(),
@@ -242,6 +246,9 @@ impl IpcHandler {
             Request::SetPreferences(update) => self.change(Change::SetPreferences(update)),
             Request::Admin(call) => self.admin(call),
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
+            Request::DeviceChecks => Ok(Reply::DeviceChecks(Box::new(
+                self.checks.now(DEVICE_CHECKS_WAIT),
+            ))),
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
             Request::Ping { peer } => self
                 .runtime

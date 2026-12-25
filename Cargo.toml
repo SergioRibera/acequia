@@ -443,26 +443,26 @@ strip = "symbols"
 # before winit's teardown) is done by the app's `AcequiaActivity` until a
 # runtime with it is published.
 [patch.crates-io]
-istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-file-picker     = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
-istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "c7c3ed0f18d59e561e431103fdb994c4ea05e211" }
+istmo                 = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-android         = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-autostart       = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-barcode-scanner = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-clipboard       = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-file-picker     = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-ios             = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-menu            = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-notifications   = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-opener          = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-share           = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-tray            = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-web-auth        = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
+istmo-window          = { git = "https://github.com/SergioRibera/istmo", rev = "b9dcf4bc133e416d8f310b891e2f60c7df470643" }
 # zudp main until its next release: an engine whose socket receiver is dropped while
 # peers keep sending drops their frames instead of spinning (stopping a server in process).
 # Relayed peers are probed at the addresses they reported, and IK replies complete a dial

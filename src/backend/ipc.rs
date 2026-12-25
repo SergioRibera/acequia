@@ -42,7 +42,7 @@ use self::state::Context;
 use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::types::{
     Account, AdminOverview, Change, ChangeRequest, Connection, CoordinatorInfo, DeviceApproval,
-    DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsInfo, Enrollment, ExitChoice,
+    DeviceCheck, DeviceId, DeviceKind, DevicePosture, Diagnostics, DnsInfo, Enrollment, ExitChoice,
     ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, GroupDetail, GroupId,
     GroupSummary, HistoryFilter, IdentitySettings, InfraNode, Infrastructure, Invite, InviteId,
     InviteInfo, JoinProblem, Mailbox, MembershipChange, Moment, MyDevice, NetworkId, Networks,
@@ -1441,15 +1441,18 @@ impl Backend for IpcBackend {
         })
     }
 
-    fn check_posture(&self) -> Pending<SelfExplanation> {
-        let call = self.call(Request::Posture);
+    fn device_checks(&self) -> Pending<Vec<DeviceCheck>> {
+        let checks = self.call(Request::DeviceChecks);
+        let asked = self.call(Request::Posture);
         let admin = self.admin();
         Box::pin(async move {
-            let required = match call.await? {
-                Reply::Posture(state) => state.required.checks,
-                _ => return Err(unexpected()),
+            let Reply::DeviceChecks(report) = checks.await? else {
+                return Err(unexpected());
             };
-            admin::check_posture(&admin, required).await
+            let Reply::Posture(state) = asked.await? else {
+                return Err(unexpected());
+            };
+            admin::device_checks(&admin, *report, state.required.checks).await
         })
     }
 

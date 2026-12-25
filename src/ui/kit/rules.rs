@@ -7,6 +7,8 @@ use freya::prelude::*;
 use super::{
     Action, ChipItem, ChipTone, PillTone, Toggle, interactive, line, pill, text, use_interaction,
 };
+use acequia_core::ClientVersion;
+
 use crate::backend::clock::describe_schedule;
 use crate::backend::mock::describe_ports;
 use crate::backend::{Effect, PostureCheck, Rule, RuleKind, Target};
@@ -267,7 +269,7 @@ impl Component for RuleCard {
         if !rule.requires.is_empty() {
             body = body.child(condition(
                 IconName::ShieldCheck,
-                &requirements(&rule.requires),
+                &requirements(&rule.requires, Some(rule.client_version)),
                 p.ink_muted,
             ));
         }
@@ -302,23 +304,74 @@ impl Component for RuleCard {
     }
 }
 
-/// "Disco cifrado y sistema al día".
+/// "Disco cifrado y sistema al día"; the version check names `oldest` when
+/// it is known.
 #[must_use]
-pub fn requirements(checks: &[PostureCheck]) -> String {
-    let words: Vec<&str> = checks.iter().map(|c| c.phrase()).collect();
+pub fn requirements(checks: &[PostureCheck], oldest: Option<ClientVersion>) -> String {
+    let words: Vec<String> = checks
+        .iter()
+        .map(|check| match (check, oldest) {
+            (PostureCheck::ClientVersion, Some(oldest)) => {
+                t!("backend-acequia-or-newer", min = oldest)
+            }
+            _ => check.phrase().to_owned(),
+        })
+        .collect();
     let mut out = match words.len() {
         0 => String::new(),
-        1 => words[0].to_owned(),
+        1 => words[0].clone(),
         n => t!(
             "list-and",
             rest = words[..n - 1].join(", "),
-            last = words[n - 1]
+            last = words[n - 1].clone()
         ),
     };
     if let Some(first) = out.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
     out
+}
+
+/// The icon of a requirement.
+#[must_use]
+pub const fn check_icon(check: PostureCheck) -> IconName {
+    match check {
+        PostureCheck::OsCurrent => IconName::Download,
+        PostureCheck::DiskEncrypted => IconName::Disk,
+        PostureCheck::ScreenLock => IconName::Lock,
+        PostureCheck::Firewall => IconName::Shield,
+        PostureCheck::ClientVersion => IconName::Refresh,
+    }
+}
+
+/// A requirement and whether a device meets it, with lines under its name.
+#[must_use]
+pub fn check_row(
+    check: PostureCheck,
+    lines: &[String],
+    state: Option<(&str, PillTone)>,
+    p: Palette,
+) -> Rect {
+    rect()
+        .horizontal()
+        .content(Content::flex())
+        .cross_align(Alignment::center())
+        .spacing(10.)
+        .width(Size::fill())
+        .padding((8., 12.))
+        .child(Icon::new(check_icon(check), 18., p.ink_muted))
+        .child(
+            rect()
+                .width(Size::flex(1.))
+                .spacing(2.)
+                .child(line(check.label(), 14., 600, p.ink))
+                .children(lines.iter().map(|detail| {
+                    text(detail.clone(), 12., 400, p.ink_subtle)
+                        .width(Size::fill())
+                        .into_element()
+                })),
+        )
+        .map(state, |r, (label, tone)| r.child(pill(label, tone, p)))
 }
 
 /// Accessible name of a card.

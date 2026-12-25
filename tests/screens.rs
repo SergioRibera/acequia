@@ -732,8 +732,8 @@ fn rules_pickers() {
     assert!(h.has("Activa ahora, hasta las 20:00"), "{:?}", h.texts());
     h.shot("P07-selector-horario");
     let mut h = Harness::new(start(Route::PickPosture));
-    h.click("Sistema al día");
-    h.click("Disco cifrado");
+    h.click_result_toggle("Sistema al día");
+    h.click_result_toggle("Disco cifrado");
     h.shot("P08-selector-requisitos");
 }
 

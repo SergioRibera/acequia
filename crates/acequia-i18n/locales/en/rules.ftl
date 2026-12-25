@@ -35,7 +35,6 @@ rules-except = Except
 rules-from = { $value } from { $value2 }
 rules-device-requirements = Device requirements
 rules-none = None
-rules-3-of-don-t-meet-them = 3 of the { $value } don't meet them today
 rules-can-reach = Can reach
 rules-1-device = 1 device
 rules-devices = { $reach_devices } devices

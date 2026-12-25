@@ -43,8 +43,8 @@ the services' tunnel, routes, system DNS, launchd and Windows service
 registration, socket bypass, pf anchors and Wintun loading have never run
 (["Runtime on macOS and Windows is untested"](../decisions/data-plane.md#12-15-the-client-service-uses-istmo-vpns),
 ["Not installed on Windows"](../decisions/releases.md#12-15-windows-bundles-ship-the-signed-wintun));
-posture reports only the client version, so rules requiring posture deny
-these devices; Windows refuses `exit.enabled` (its NAT lacks the guards,
+the requirements a rule can ask of a device (disk, firewall, screen lock,
+updates) are read there but untried on a real machine; Windows refuses `exit.enabled` (its NAT lacks the guards,
 [Node hardening](../decisions/client-service.md#12-15-node-hardening)) and macOS exit serving only builds; the Windows coordinator
 (owner-only key file ACLs included) has never run, so it needs the
 opt-in in [Windows coordinator (preview)](#windows-coordinator-preview).

@@ -33,19 +33,19 @@ use super::{Backend, BackendError, BackendEvent, Events, Pending};
 use crate::backend::clock::{Clock, describe_schedule};
 use crate::backend::types::{
     Account, AdminOverview, AdminRoles, Ago, BlockedBy, BlockedDomain, Change, ChangeRequest,
-    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceId, DeviceKind, DevicePosture,
-    Diagnostics, DiffRow, DnsHistory, DnsInfo, Effect, Enrollment, ExitApproval, ExitChoice,
-    ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, Field, FieldError,
-    GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact, InfraNode,
-    Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership, InviteState,
-    InviteUses, JoinProblem, Mailbox, MembershipChange, Moment, MyDevice, NetworkId, Networks,
-    NewInvite, NewProvider, Notice, OrgSettings, Page, Peer, PeerAccess, PeerDetail, PeerPath,
-    PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem, Preview,
-    Protocol, Provider, ReauthDevice, ReauthSettings, Reauthentication, RequestDetail, RequestId,
-    RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId, RuleKind,
-    RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share, ShareId,
-    StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind, UserDetail,
-    UserId, UserState, UserSummary, Verdict, Warning,
+    Condition, Connection, CoordinatorInfo, DeviceApproval, DeviceCheck, DeviceId, DeviceKind,
+    DevicePosture, Diagnostics, DiffRow, DnsHistory, DnsInfo, Effect, Enrollment, ExitApproval,
+    ExitChoice, ExitNodeAdmin, Explanation, Feature, Federation, FederationPreview, Field,
+    FieldError, GroupDetail, GroupId, GroupSummary, HistoryFilter, IdentitySettings, Impact,
+    InfraNode, Infrastructure, Invite, InviteFor, InviteId, InviteInfo, InviteMembership,
+    InviteState, InviteUses, JoinProblem, Mailbox, MembershipChange, Moment, MyDevice, NetworkId,
+    Networks, NewInvite, NewProvider, Notice, OrgSettings, Page, Peer, PeerAccess, PeerDetail,
+    PeerPath, PendingAction, PickScope, PolicyVersion, PortRange, PostureCheck, PostureItem,
+    Preview, Protocol, Provider, ReauthDevice, ReauthSettings, Reauthentication, RequestDetail,
+    RequestId, RequestStatus, Role, RoleDetail, RoleMember, RoleSummary, Rule, RuleFilter, RuleId,
+    RuleKind, RuleList, Schedule, SearchHit, SearchResults, Selector, SelfExplanation, Share,
+    ShareId, StaleInfo, Status, Submitted, SwitchOutcome, SwitchProgress, Target, TargetKind,
+    UserDetail, UserId, UserState, UserSummary, Verdict, Warning,
 };
 use crate::backend::types::{
     Ask, AskBox, AskId, AskSubject, ScimCredentials, ScimEvent, ScimGroup, ScimLeaver, ScimMapping,
@@ -788,6 +788,7 @@ impl World {
             ports,
             schedule: None,
             requires: vec![],
+            client_version: crate::backend::app_version(),
             kind: RuleKind::Visual,
             source: None,
             version: 12,
@@ -1821,7 +1822,6 @@ impl Backend for MockBackend {
                     target: "build-servers".into(),
                     unmet: vec![PostureCheck::DiskEncrypted],
                     how_to: "Activá BitLocker en Configuración, Privacidad y seguridad, Cifrado del dispositivo. Puede tardar un rato.".into(),
-                    settings_label: "Abrir configuración de cifrado".into(),
                     schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
                 }),
                 peer,
@@ -2137,14 +2137,27 @@ impl Backend for MockBackend {
                 target: "build-servers".into(),
                 unmet: vec![PostureCheck::DiskEncrypted],
                 how_to: "Activá BitLocker en Configuración, Privacidad y seguridad, Cifrado del dispositivo. Puede tardar un rato.".into(),
-                settings_label: "Abrir configuración de cifrado".into(),
                 schedule: Some("La regla funciona de lunes a viernes, de 8:00 a 20:00".into()),
             })
         })
     }
 
-    fn check_posture(&self) -> Pending<SelfExplanation> {
-        self.explain_self(DeviceId(2))
+    fn device_checks(&self) -> Pending<Vec<DeviceCheck>> {
+        let check = |check, meets, required| DeviceCheck {
+            check,
+            meets,
+            required,
+            detail: (check == PostureCheck::ClientVersion).then(|| "1.4.2".into()),
+        };
+        self.read(move |_| {
+            vec![
+                check(PostureCheck::OsCurrent, Some(true), true),
+                check(PostureCheck::DiskEncrypted, Some(false), true),
+                check(PostureCheck::ScreenLock, Some(true), false),
+                check(PostureCheck::Firewall, None, false),
+                check(PostureCheck::ClientVersion, Some(true), false),
+            ]
+        })
     }
 
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo> {
@@ -3537,31 +3550,31 @@ impl Backend for MockBackend {
                 PostureItem {
                     check: PostureCheck::OsCurrent,
                     detail: "Windows 11, actualizado hace 6 días".into(),
-                    meets: true,
+                    meets: Some(true),
                 },
                 PostureItem {
                     check: PostureCheck::DiskEncrypted,
                     detail: "BitLocker apagado".into(),
-                    meets: false,
+                    meets: Some(false),
                 },
                 PostureItem {
                     check: PostureCheck::ScreenLock,
                     detail: "A los 5 minutos".into(),
-                    meets: true,
+                    meets: Some(true),
                 },
                 PostureItem {
                     check: PostureCheck::Firewall,
                     detail: "Activo".into(),
-                    meets: true,
+                    meets: Some(true),
                 },
                 PostureItem {
                     check: PostureCheck::ClientVersion,
                     detail: "1.4.2".into(),
-                    meets: true,
+                    meets: None,
                 },
             ],
-            reported: Ago(7_200),
-            rules_affected: 1,
+            reported: Some(Ago(7_200)),
+            stale: false,
         })
     }
     fn analytics_settings(&self) -> Pending<AnalyticsSettingsView> {

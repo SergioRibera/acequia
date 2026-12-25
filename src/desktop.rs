@@ -4,16 +4,17 @@
 use acequia_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use acequia_ipc::{Client, Event, LoginState, Reply, Request, SessionState, Topics, TunnelState};
 use freya::prelude::*;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
+use futures_channel::oneshot;
 use futures_util::StreamExt;
 use istmo::plugins::{DocumentsPublisher, Startup};
 use istmo::{Envelope, Frame, IstmoError, Runtime, RuntimeConfig, RuntimeInit};
-use istmo_opener::{DesktopOpener, OpenerHost};
+use istmo_opener::{ActivationSource, ActivationToken, DesktopOpener, OpenerHost};
 use istmo_tray::{Icon, Menu, Tray};
 
 use crate::app::{App, root};
@@ -114,7 +115,9 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     };
 
     // Local hosts answer in-process; their calls never reach `outbound`.
-    runtime.register_host(OpenerHost::new(DesktopOpener::default()));
+    runtime.register_host(OpenerHost::new(
+        DesktopOpener::default().with_activation(ActivationSource::new(activation_token)),
+    ));
     runtime.register_host(istmo_notifications::NotificationsHost::new(
         istmo_notifications::DesktopNotifications::default(),
     ));
@@ -133,7 +136,8 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     ));
     // Provider sign-in: the default browser and a loopback callback.
     runtime.register_host(istmo_web_auth::WebAuthHost::new(
-        istmo_web_auth::desktop::DesktopWebAuth::new(&runtime),
+        istmo_web_auth::desktop::DesktopWebAuth::new(&runtime)
+            .with_activation(ActivationSource::new(activation_token)),
     ));
     let files = istmo_file_picker::DesktopFilePicker::new();
     runtime.register_host(istmo_file_picker::FilePickerHost::new(files.clone()));
@@ -269,6 +273,22 @@ enum PopoverCommand {
     Show,
     Hide,
     Quit,
+    /// Ask the compositor, for the popover, for the permission that lets
+    /// the browser come to the front.
+    Token(oneshot::Sender<Option<ActivationToken>>),
+}
+
+/// Where the browser openers reach the popover; empty until it runs.
+static POPOVER_COMMANDS: OnceLock<UnboundedSender<PopoverCommand>> = OnceLock::new();
+
+/// A token for the link just clicked in the popover.
+async fn activation_token() -> Option<ActivationToken> {
+    let (answer, token) = oneshot::channel();
+    POPOVER_COMMANDS
+        .get()?
+        .unbounded_send(PopoverCommand::Token(answer))
+        .ok()?;
+    token.await.ok().flatten()
 }
 
 /// The menu of the secondary click; the primary one opens the popover
@@ -608,6 +628,7 @@ pub fn run(app: &App) {
     let runtime = Arc::clone(app.runtime());
     let platform = Rc::new(IstmoPlatform::new(&runtime));
     let (popover_tx, mut popover_rx) = unbounded::<PopoverCommand>();
+    let _ = POPOVER_COMMANDS.set(popover_tx.clone());
     let (link_tx, link_rx) = unbounded::<String>();
     let (theme_tx, theme_rx) = unbounded::<SystemTheme>();
 
@@ -755,6 +776,11 @@ pub fn run(app: &App) {
                 let _ = proxy
                     .post_callback(move |ctx| match command {
                         PopoverCommand::Quit => ctx.exit(),
+                        PopoverCommand::Token(answer) => {
+                            let mut token = None;
+                            with_popover(ctx, |w| token = ActivationToken::for_window(w));
+                            let _ = answer.send(token);
+                        }
                         PopoverCommand::Hide => {
                             with_popover(ctx, |w| w.set_visible(false));
                             visible.set(false);

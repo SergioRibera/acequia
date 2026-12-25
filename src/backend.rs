@@ -176,7 +176,8 @@ pub trait Backend {
     fn check_updates(&self) -> Pending<UpdateStatus>;
     fn logout(&self) -> Pending<()>;
     fn explain_self(&self, target: DeviceId) -> Pending<SelfExplanation>;
-    fn check_posture(&self) -> Pending<SelfExplanation>;
+    /// Every requirement a rule can ask for, as this device meets it now.
+    fn device_checks(&self) -> Pending<Vec<DeviceCheck>>;
 
     // ----- onboarding -----
     fn probe_coordinator(&self, address: String) -> Pending<CoordinatorInfo>;

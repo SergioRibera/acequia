@@ -49,9 +49,9 @@ use acequia_ipc::diagnostics::{BuildInfo, PlatformInfo, ProcessExit, crash};
 use acequia_ipc::dns_history::{BlockedByList, DnsRuleInfo};
 use acequia_ipc::tunnel::{ADMIN_WAIT, AppMessage, CHANGE_WAIT, RESOLVE_WAIT, StartOptions};
 use acequia_ipc::{
-    Event, ExitUse, InvitePreview, IpcError, LocalNetwork, LoginState, MAX_ADMIN_REQUEST_BYTES,
-    MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request, Response, SwitchConfirmation, Topics,
-    TunnelState, codec,
+    DEVICE_CHECKS_WAIT, Event, ExitUse, InvitePreview, IpcError, LocalNetwork, LoginState,
+    MAX_ADMIN_REQUEST_BYTES, MAX_LOG_LINES, MAX_PEERS_PAGE, Reply, Request, Response,
+    SwitchConfirmation, Topics, TunnelState, codec,
 };
 use acequia_session::{CoordinatorResolver, SocketHook};
 use istmo_vpn::IpPrefix;
@@ -64,7 +64,7 @@ use crate::dns::STUB_ADDR;
 use crate::engine::{BatchSize, GateConfig, QueueReader, QueueWriter};
 use crate::filter::ConntrackConfig;
 use crate::logs::LogRing;
-use crate::posture::{ClientOnly, PostureProbe};
+use crate::posture::{ClientOnly, DeviceChecks, PostureProbe};
 use crate::state::networks::NetworkStore;
 use crate::state::{StateDir, StateError};
 use crate::status::{Audience, EventSink, HostReport, Shared};
@@ -397,6 +397,7 @@ pub struct TunnelNode {
     tunnel: watch::Receiver<TunnelState>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     reporter: HostReporter,
+    checks: DeviceChecks,
     #[cfg(feature = "fetch")]
     updates: Option<crate::update::Updates>,
 }
@@ -451,6 +452,7 @@ impl TunnelNode {
             tunnel_tx,
         )?;
         let shared = driver.shared();
+        let checks = driver.device_checks();
         #[cfg(feature = "fetch")]
         let updates = updates.map(|updates| {
             crate::update::Updates::start(
@@ -498,6 +500,7 @@ impl TunnelNode {
             tunnel,
             task: tokio::sync::Mutex::new(Some(task)),
             reporter,
+            checks,
             #[cfg(feature = "fetch")]
             updates,
         })
@@ -667,6 +670,16 @@ impl TunnelNode {
                 Ok(Reply::Logs(self.shared.logs().tail(usize::from(lines))))
             }
             Request::Posture => Ok(Reply::Posture(Box::new(self.shared.posture()))),
+            Request::DeviceChecks => {
+                let checks = self.checks.clone();
+                tokio::task::spawn_blocking(move || checks.now(DEVICE_CHECKS_WAIT))
+                    .await
+                    .map(|report| Reply::DeviceChecks(Box::new(report)))
+                    .map_err(|error| {
+                        tracing::error!(%error, "the device's checks failed");
+                        IpcError::Failed("internal error".to_owned())
+                    })
+            }
             Request::ExitNodes => Ok(Reply::ExitNodes(self.shared.exit_nodes())),
             Request::Ping { peer } => self.shared.ping(peer).await.map(Reply::Pong),
             Request::Metrics => Ok(Reply::Metrics(self.shared.metrics().map(Box::new))),

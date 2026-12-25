@@ -38,7 +38,7 @@ use crate::engine::{Engine, PeerRequest, QueueReader as _};
 use crate::exit::ExitMode;
 use crate::logs::LogRing;
 use crate::mesh::Mesh;
-use crate::posture::{PostureProbe, report_posture};
+use crate::posture::{DeviceChecks, PostureProbe, report_posture};
 use crate::requests::{Answer, Connected, LazyNames, NAME_QUEUE, NameQuery, PeerRequests};
 use crate::state::networks::{NetworkStore, SavedNetwork, Standing};
 use crate::state::{DeviceKeys, DnsFilterLockFile, Identity, StateDir};
@@ -399,6 +399,11 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
         Ok(driver)
     }
 
+    /// The device's checks, read now.
+    pub(super) fn device_checks(&self) -> DeviceChecks {
+        DeviceChecks::new(Arc::clone(&self.posture), Arc::clone(&self.posture_wake))
+    }
+
     pub(super) fn shared(&self) -> Arc<Shared> {
         Arc::clone(&self.shared)
     }
@@ -643,6 +648,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::SetOperator { .. }
             | Request::Admin(_)
             | Request::Posture
+            | Request::DeviceChecks
             | Request::ExitNodes
             // The node resolves the link and sends the login it amounts to.
             | Request::InspectInvite(_)

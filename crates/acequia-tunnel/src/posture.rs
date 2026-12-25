@@ -7,7 +7,8 @@
 //! coordinator counts as unmet, never guessed.
 
 use std::borrow::Borrow;
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acequia_core::{CheckKind, ClientVersion, PostureCheck, PostureReport, PostureValue};
@@ -16,9 +17,11 @@ use tokio::sync::Notify;
 
 use crate::status::Shared;
 
-/// Updates count as current when installed within this long (desktop:
-/// the package database).
-pub const OS_CURRENT_WITHIN: Duration = Duration::from_hours(30 * 24);
+/// A computer counts as current when it was updated within this long.
+/// Windows publishes its updates once a month, up to five weeks apart, and
+/// installs them some days later.
+pub const OS_CURRENT_WITHIN: Duration =
+    Duration::from_hours(if cfg!(windows) { 45 } else { 30 } * 24);
 
 /// Shortest interval between scheduled posture reports, whatever the
 /// coordinator asks.
@@ -127,10 +130,70 @@ pub fn collect(source: &dyn PostureProbe, checks: &[CheckKind]) -> PostureReport
     let mut kinds = checks.to_vec();
     kinds.sort_unstable();
     kinds.dedup();
-    let values = kinds
-        .into_iter()
-        .filter_map(|check| source.value(check))
-        .collect();
+    stamped(
+        kinds
+            .into_iter()
+            .filter_map(|check| source.value(check))
+            .collect(),
+    )
+}
+
+/// The device's checks, for whoever asks for them on the device itself.
+#[derive(Clone)]
+pub struct DeviceChecks {
+    probe: Arc<dyn PostureProbe>,
+    wake: Arc<Notify>,
+}
+
+impl fmt::Debug for DeviceChecks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceChecks").finish_non_exhaustive()
+    }
+}
+
+impl DeviceChecks {
+    /// Reads `probe`; `wake` is the one [`report_posture`] waits on.
+    #[must_use]
+    pub fn new(probe: Arc<dyn PostureProbe>, wake: Arc<Notify>) -> Self {
+        Self { probe, wake }
+    }
+
+    /// Every check now, each on a thread of its own; those that take
+    /// longer than `wait` are left out. The coordinator is told again of
+    /// the ones it asked for. Blocking.
+    #[must_use]
+    pub fn now(&self, wait: Duration) -> PostureReport {
+        self.wake.notify_one();
+        let deadline = Instant::now() + wait;
+        let (sender, values) = mpsc::channel();
+        for check in CheckKind::ALL {
+            let probe = Arc::clone(&self.probe);
+            let sender = sender.clone();
+            let started = std::thread::Builder::new()
+                .name("acequia-check".into())
+                .spawn(move || {
+                    if let Some(value) = probe.value(check) {
+                        // Too late: nobody waits for it any more.
+                        let _ = sender.send(value);
+                    }
+                });
+            if let Err(error) = started {
+                tracing::warn!(%error, ?check, "a posture check could not start");
+            }
+        }
+        drop(sender);
+        let mut found = Vec::new();
+        while let Ok(value) =
+            values.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            found.push(value);
+        }
+        found.sort_by_key(|value| value.kind());
+        stamped(found)
+    }
+}
+
+fn stamped(values: Vec<PostureValue>) -> PostureReport {
     let collected_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -277,6 +340,46 @@ mod tests {
             ]
         );
         assert!(report.collected_at > 0);
+    }
+
+    #[test]
+    fn a_slow_check_is_left_out_and_the_report_is_asked_for_again() {
+        struct Slow;
+        impl PostureProbe for Slow {
+            fn value(&self, check: CheckKind) -> Option<PostureValue> {
+                if check == CheckKind::DiskEncrypted {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                match check {
+                    CheckKind::DiskEncrypted => Some(PostureValue::DiskEncrypted(true)),
+                    CheckKind::ScreenLock => Some(PostureValue::ScreenLock(true)),
+                    CheckKind::OsCurrent => Some(PostureValue::OsCurrent(true)),
+                    CheckKind::Firewall | CheckKind::ClientVersion => None,
+                }
+            }
+        }
+        let wake = Arc::new(Notify::new());
+        let started = Instant::now();
+        let report =
+            DeviceChecks::new(Arc::new(Slow), Arc::clone(&wake)).now(Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(
+            report.values,
+            vec![
+                PostureValue::OsCurrent(true),
+                PostureValue::ScreenLock(true)
+            ]
+        );
+        assert!(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_millis(100), wake.notified()).await
+                })
+                .is_ok()
+        );
     }
 
     #[test]

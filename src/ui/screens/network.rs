@@ -6,8 +6,8 @@ use freya::prelude::*;
 use super::asks::{AskSheet, use_my_asks, waiting};
 use super::{loaded, page, pair};
 use crate::backend::{
-    Ask, AskSubject, BackendHandle, Connection, DeviceId, ExitChoice, Feature, Peer, PeerDetail,
-    PeerPath, Status, Target,
+    Ask, AskSubject, BackendHandle, Connection, DeviceCheck, DeviceId, ExitChoice, Feature, Peer,
+    PeerDetail, PeerPath, Status, Target,
 };
 use crate::ui::icons::IconName;
 use crate::ui::kit::{
@@ -646,7 +646,7 @@ fn peer_body(
                 t!("network-you-can-t-access-it-for"),
                 t!(
                     "network-your-device-doesn-t-meet-requirement",
-                    value = crate::ui::kit::requirements(&block.unmet).to_lowercase()
+                    value = crate::ui::kit::requirements(&block.unmet, None).to_lowercase()
                 ),
             )
             .icon(IconName::Shield)
@@ -1146,7 +1146,6 @@ impl Component for PostureBlockedScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_look().palette;
         let store = use_store();
-        let platform = use_platform();
         let backend = use_backend();
         let id = self.id;
         let detail = use_live_load(move |b| b.peer(id));
@@ -1171,9 +1170,8 @@ impl Component for PostureBlockedScreen {
                         .into_element(),
                     ];
                 };
-                let platform = platform.clone();
                 let backend = backend.clone();
-                vec![
+                let mut out = vec![
                     verdict(
                         Tone::Warning,
                         IconName::Shield,
@@ -1192,22 +1190,24 @@ impl Component for PostureBlockedScreen {
                         .child(text(block.how_to.clone(), 14., 400, p.ink).width(Size::fill()))
                         .child(hint(t!("network-acequia-checks-again-every-hour-or"), p))
                         .into_element(),
-                    Btn::new(block.settings_label.clone())
+                    Btn::new(t!("network-see-requirements"))
                         .fill()
-                        .on_press(move || platform.open("ms-settings:deviceencryption"))
+                        .on_press(move || store.open(Tab::Settings, Route::DeviceChecks))
                         .into_element(),
                     Btn::new(t!("network-check-now"))
                         .secondary()
                         .fill()
                         .loading(*busy.read())
                         .on_press(move || {
-                            let future = backend.check_posture();
+                            let future = backend.device_checks();
                             run(busy, future, move |r| {
                                 store.snack(match r {
-                                    Ok(e) if e.unmet.is_empty() => Snack::success(
-                                        "posture",
-                                        t!("network-you-meet-requirements-now"),
-                                    ),
+                                    Ok(checks) if !checks.iter().any(DeviceCheck::fails) => {
+                                        Snack::success(
+                                            "posture",
+                                            t!("network-you-meet-requirements-now"),
+                                        )
+                                    }
                                     Ok(_) => Snack::info(
                                         "posture",
                                         t!("network-requirement-is-still-missing"),
@@ -1219,20 +1219,23 @@ impl Component for PostureBlockedScreen {
                             });
                         })
                         .into_element(),
+                ];
+                out.extend(block.schedule.map(|schedule| {
                     rows(
                         p,
                         vec![
                             ResultRow::new(
                                 IconName::Clock,
                                 t!("network-also-only-on-schedule"),
-                                block.schedule.unwrap_or_default(),
+                                schedule,
                             )
                             .end(ResultEnd::Nothing)
                             .into_element(),
                         ],
                     )
-                    .into_element(),
-                ]
+                    .into_element()
+                }));
+                out
             },
         );
         page(StackHeader::new(title, store.back_action()), body, None)

@@ -1,5 +1,6 @@
 //! Pickers of the rule editor: P04, P05 / MP05, P06, P07, P08.
 
+use acequia_core::ClientVersion;
 use acequia_i18n::t;
 use freya::prelude::*;
 
@@ -13,7 +14,7 @@ use crate::ui::icons::IconName;
 use crate::ui::kit::{
     Action, Btn, ChipItem, ChipTone, DayToggle, EmptyState, FieldMessage, ResultEnd, ResultRow,
     SearchField, Segmented, StackHeader, TextField, TileTone, ValueField, action_bar, caps, card,
-    hint, keyed, lead, line, loading, rows, stat_row, text,
+    hint, keyed, lead, line, loading, rows, text,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Store, use_backend, use_store};
@@ -878,11 +879,12 @@ impl Component for PostureScreen {
         let store = use_store();
         let mut draft = store.draft;
         let required = draft.read().rule.requires.clone();
+        let version = use_state(|| draft.peek().rule.client_version.to_string());
         let details = [
             (
                 PostureCheck::OsCurrent,
                 IconName::Download,
-                t!("pickers-security-updates-from-last-30-days"),
+                t!("pickers-recent-security-updates"),
             ),
             (
                 PostureCheck::DiskEncrypted,
@@ -897,12 +899,12 @@ impl Component for PostureScreen {
             (
                 PostureCheck::Firewall,
                 IconName::Shield,
-                t!("pickers-only-on-computers"),
+                t!("pickers-computers-firewall"),
             ),
             (
                 PostureCheck::ClientVersion,
                 IconName::Refresh,
-                t!("pickers-1-4-or-newer"),
+                t!("pickers-chosen-version-or-newer"),
             ),
         ];
         let items = details
@@ -929,28 +931,35 @@ impl Component for PostureScreen {
                     .into_element()
             })
             .collect();
-        let meets = 48 - 3 * u32::try_from(required.len()).unwrap_or(0).min(16);
-        let body = vec![
+        let wants_version = required.contains(&PostureCheck::ClientVersion);
+        let typed = version.read().trim().parse::<ClientVersion>().ok();
+        let invalid = wants_version && typed.is_none();
+        let mut body = vec![
             lead(t!("pickers-only-devices-that-meet-every-checked"), p).into_element(),
             rows(p, items).into_element(),
-            card(p)
-                .padding(12.)
-                .spacing(6.)
-                .child(stat_row(
-                    t!("pickers-meet-it-today"),
-                    t!("pickers-of-48", meets = meets),
-                    p.success,
-                    p,
-                ))
-                .child(hint(t!("pickers-each-device-reports-it-when-it"), p))
-                .into_element(),
         ];
+        if wants_version {
+            body.push(
+                TextField::new(version)
+                    .label(t!("pickers-oldest-version"))
+                    .helper(t!("pickers-oldest-version-hint"))
+                    .error(invalid.then(|| t!("pickers-not-a-version").to_owned()))
+                    .into_element(),
+            );
+        }
+        body.push(hint(t!("pickers-each-device-reports-it-when-it"), p).into_element());
         let bar = action_bar(
             None,
             vec![
                 Btn::new(t!("pickers-done"))
                     .fill()
-                    .on_press(move || store.back())
+                    .enabled(!invalid)
+                    .on_press(move || {
+                        if let Some(oldest) = typed {
+                            draft.write().rule.client_version = oldest;
+                        }
+                        store.back();
+                    })
                     .into_element(),
             ],
             p,

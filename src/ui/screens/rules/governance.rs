@@ -15,9 +15,9 @@ use crate::ui::icons::{Icon, IconName};
 use crate::ui::kit::{
     Action, Banner, Btn, CardMode, ChipItem, ChipTone, EmptyState, ListLead, ListRow, PeerRow,
     PillTone, ResultEnd, ResultRow, RuleCard, SearchField, Segmented, Snack, StackHeader, Tag,
-    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, card_inside, condition,
-    device_icon, effect_tag, hint, interactive, keyed, lead, line, note, pill, rows, stat_row,
-    text, tile, use_interaction, verdict,
+    TextLink, TileTone, Toggle, Tone, ValueField, action_bar, caps, card, card_inside, check_row,
+    condition, device_icon, effect_tag, hint, interactive, keyed, lead, line, note, pill, rows,
+    stat_row, text, tile, use_interaction, verdict,
 };
 use crate::ui::nav::Route;
 use crate::ui::store::{Load, use_backend, use_load, use_pages, use_store};
@@ -1204,18 +1204,37 @@ impl Component for DevicePostureScreen {
             p,
             move || posture.reload(),
             |d| {
-                let failing = d.items.iter().filter(|i| !i.meets).count();
+                let failing = d.items.iter().filter(|i| i.meets == Some(false)).count();
                 let mut out = Vec::new();
-                if failing > 0 {
+                if d.reported.is_none() {
+                    out.push(
+                        verdict(
+                            Tone::Info,
+                            IconName::Shield,
+                            t!("governance-nothing-reported"),
+                            t!("governance-nothing-reported-why"),
+                            p,
+                        )
+                        .into_element(),
+                    );
+                } else if d.stale {
+                    out.push(
+                        verdict(
+                            Tone::Warning,
+                            IconName::Shield,
+                            t!("governance-stale-report"),
+                            t!("governance-stale-report-why"),
+                            p,
+                        )
+                        .into_element(),
+                    );
+                } else if failing > 0 {
                     out.push(
                         verdict(
                             Tone::Warning,
                             IconName::Shield,
                             &t!("governance-fails-requirements", failing = failing),
-                            &t!(
-                                "governance-rules-not-applying",
-                                rules_affected = d.rules_affected
-                            ),
+                            t!("governance-rules-not-applying"),
                             p,
                         )
                         .into_element(),
@@ -1236,59 +1255,27 @@ impl Component for DevicePostureScreen {
                     .items
                     .iter()
                     .map(|i| {
-                        let icon = match i.check {
-                            crate::backend::PostureCheck::OsCurrent => IconName::Download,
-                            crate::backend::PostureCheck::DiskEncrypted => IconName::Disk,
-                            crate::backend::PostureCheck::ScreenLock => IconName::Lock,
-                            crate::backend::PostureCheck::Firewall => IconName::Shield,
-                            crate::backend::PostureCheck::ClientVersion => IconName::Refresh,
-                        };
-                        rect()
-                            .horizontal()
-                            .content(Content::flex())
-                            .cross_align(Alignment::center())
-                            .spacing(10.)
-                            .width(Size::fill())
-                            .padding((8., 12.))
-                            .child(Icon::new(icon, 18., p.ink_muted))
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.))
-                                    .child(line(
-                                        i.check.label().replace(t!("governance-on-suffix"), ""),
-                                        14.,
-                                        600,
-                                        p.ink,
-                                    ))
-                                    .child(line(i.detail.clone(), 12., 400, p.ink_subtle)),
-                            )
-                            .child(pill(
-                                if i.meets {
-                                    t!("governance-meets")
-                                } else {
-                                    t!("governance-doesn-t-meet")
-                                },
-                                if i.meets {
-                                    PillTone::Gain
-                                } else {
-                                    PillTone::Loss
-                                },
-                                p,
-                            ))
-                            .into_element()
+                        let state = i.meets.map(|meets| {
+                            if meets {
+                                (t!("governance-meets"), PillTone::Gain)
+                            } else {
+                                (t!("governance-doesn-t-meet"), PillTone::Loss)
+                            }
+                        });
+                        check_row(i.check, std::slice::from_ref(&i.detail), state, p).into_element()
                     })
                     .collect();
                 out.push(card(p).padding((4., 0.)).children(items).into_element());
-                out.push(
+                out.extend(d.reported.map(|reported| {
                     note(
                         &t!(
                             "governance-device-reported-it-it-s-what",
-                            reported = d.reported
+                            reported = reported
                         ),
                         p,
                     )
-                    .into_element(),
-                );
+                    .into_element()
+                }));
                 out
             },
         );

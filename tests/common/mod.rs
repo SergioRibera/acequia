@@ -623,6 +623,14 @@ impl Harness {
         self.settle();
     }
 
+    /// Clicks the switch of a result row by its name.
+    pub fn click_result_toggle(&mut self, text: &str) {
+        let (_, y) = self.position(text);
+        // The switch is centred on the row: under the name, whose detail
+        // takes one line or two.
+        self.click_at(self.width - 46., y + 13.);
+    }
+
     /// Clicks the trailing action of a stack header (add, more).
     pub fn click_header_action(&mut self) {
         let width = self.width;

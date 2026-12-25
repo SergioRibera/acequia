@@ -13,7 +13,7 @@ use acequia_core::control::admin::{
     GroupView, RESOLVE_MAX, Role, RoleMember, UserView, WhoAmI,
 };
 use acequia_core::control::{DnsFilterLock, Reauthentication, Suspension};
-use acequia_core::{ChangeRequestId, ClientVersion, InviteId, RuleId, ShareId};
+use acequia_core::{ChangeRequestId, InviteId, RuleId, ShareId};
 
 use crate::backend::types::{self as app, AdminRoles};
 
@@ -82,9 +82,6 @@ pub(super) struct Ids {
     pub(super) tokens: Interner<acequia_core::TokenId>,
     pub(super) webhooks: Interner<acequia_core::WebhookId>,
     pub(super) asks: Interner<acequia_core::AskId>,
-    /// The minimum version a rule's `client-version` check asks for, as
-    /// the screens keep only the check.
-    pub(super) client_versions: HashMap<app::RuleId, ClientVersion>,
 }
 
 impl Ids {

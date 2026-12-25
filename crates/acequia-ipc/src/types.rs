@@ -216,6 +216,10 @@ pub enum Request {
     /// Whether the organization keeps the DNS filter on
     /// ([`Reply::DnsFilterLock`]).
     DnsFilterLock,
+    /// Look at every posture check of this device now, asked for by a rule
+    /// or not ([`Reply::DeviceChecks`]). The coordinator is told only of
+    /// those its rules ask for, as always, and at once.
+    DeviceChecks,
 }
 
 impl Request {
@@ -257,6 +261,7 @@ impl Request {
             Self::SetOperator { .. } | Self::InstallUpdate { .. } => Access::Admin,
             Self::Admin(_)
             | Self::Posture
+            | Self::DeviceChecks
             | Self::LinkLogin(_)
             | Self::DnsHistory(_)
             | Self::ClearDnsHistory
@@ -350,6 +355,7 @@ impl Request {
             Self::DnsLists => "dns-lists",
             Self::DnsRules => "dns-rules",
             Self::DnsFilterLock => "dns-filter-lock",
+            Self::DeviceChecks => "device-checks",
         }
     }
 }
@@ -839,6 +845,10 @@ pub enum Reply {
     DnsRules(Vec<crate::dns_history::DnsRuleInfo>),
     /// For [`Request::DnsFilterLock`].
     DnsFilterLock(DnsFilterLock),
+    /// For [`Request::DeviceChecks`]: what the device could tell in
+    /// [`DEVICE_CHECKS_WAIT`](crate::DEVICE_CHECKS_WAIT); a check left out
+    /// is unknown.
+    DeviceChecks(Box<PostureReport>),
 }
 
 /// The network the device is connected to while an exit node is in use:
