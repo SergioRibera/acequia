@@ -10,6 +10,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-25
+
 ### Added
 
 - Owners can keep the DNS filter on for everyone, groups, people or devices,
