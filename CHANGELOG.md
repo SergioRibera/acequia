@@ -12,7 +12,7 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ### Fixed
 
-- A click on the tray icon opens the window again: since 0.1.4 it opened the
+- A click on the tray icon opens the window again: since 0.1.3 it opened the
   menu, which no longer had an entry for it.
 - On Wayland, a second click on the icon and Escape close the window; they
   did nothing there.
