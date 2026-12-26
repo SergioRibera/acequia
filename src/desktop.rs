@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use istmo::plugins::{DocumentsPublisher, Startup};
 use istmo::{Envelope, Frame, IstmoError, Runtime, RuntimeConfig, RuntimeInit};
 use istmo_opener::{ActivationSource, ActivationToken, DesktopOpener, OpenerHost};
-use istmo_tray::{Icon, Menu, Tray};
+use istmo_tray::{Icon, Menu, PrimaryAction, Tray};
 
 use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
@@ -272,6 +272,8 @@ enum PopoverCommand {
     Toggle(Option<istmo_tray::Anchor>),
     Show,
     Hide,
+    /// Escape at a root screen, or the focus went elsewhere.
+    Dismiss,
     Quit,
     /// Ask the compositor, for the popover, for the permission that lets
     /// the browser come to the front.
@@ -429,8 +431,10 @@ fn tray(
     let click = popover.clone();
     let menu_client = client;
     let tray = Tray::builder()
+        .id("acequia")
         .icon(icon)
         .tooltip("acequia")
+        .primary(PrimaryAction::Activate)
         .menu(menu(&shown, &tray_networks(&menu_client)))
         .on_click(move |pointer, _| {
             let _ = click.unbounded_send(PopoverCommand::Toggle(pointer.anchor));
@@ -605,7 +609,6 @@ thread_local! {
     static POPOVER_ID: Cell<Option<winit::window::WindowId>> = const { Cell::new(None) };
 }
 
-/// Runs a callback on the popover window, on the renderer thread.
 /// Whether the popover window exists (closing it destroys it).
 fn popover_open(ctx: &RendererContext) -> bool {
     POPOVER_ID
@@ -613,6 +616,44 @@ fn popover_open(ctx: &RendererContext) -> bool {
         .is_some_and(|id| ctx.windows().contains_key(&id))
 }
 
+/// Whether the popover is in front of the person. Where windows cannot be
+/// hidden (Wayland, which answers no visibility) an open one always is.
+fn popover_shown(ctx: &RendererContext) -> bool {
+    POPOVER_ID
+        .with(Cell::get)
+        .and_then(|id| ctx.windows().get(&id))
+        .is_some_and(|app| app.window().is_visible().unwrap_or(true))
+}
+
+/// Takes the popover off the screen: hidden, or closed where windows
+/// cannot be hidden.
+fn hide_popover(ctx: &RendererContext) {
+    let Some((id, app)) = POPOVER_ID
+        .with(Cell::get)
+        .and_then(|id| ctx.windows().get_key_value(&id))
+    else {
+        return;
+    };
+    if app.window().is_visible().is_some() {
+        app.window().set_visible(false);
+    } else {
+        Platform::get().close_window(*id);
+    }
+}
+
+/// Hides the popover as asked from inside it. Where hiding closes it, only
+/// Escape does: losing the focus would throw away what was being typed.
+fn dismiss_popover(ctx: &RendererContext) {
+    let keeps = POPOVER_ID
+        .with(Cell::get)
+        .and_then(|id| ctx.windows().get(&id))
+        .is_some_and(|app| app.window().is_visible().is_none() && !app.window().has_focus());
+    if !keeps {
+        hide_popover(ctx);
+    }
+}
+
+/// Runs a callback on the popover window, on the renderer thread.
 fn with_popover(ctx: &mut RendererContext, f: impl FnOnce(&winit::window::Window)) {
     let Some(id) = POPOVER_ID.with(Cell::get) else {
         return;
@@ -711,7 +752,7 @@ pub fn run(app: &App) {
 
     let hide = popover_tx.clone();
     platform.on_dismiss(move || {
-        let _ = hide.unbounded_send(PopoverCommand::Hide);
+        let _ = hide.unbounded_send(PopoverCommand::Dismiss);
     });
     let tray = tray(popover_tx, link_tx);
     if let Some(tray) = &tray {
@@ -769,9 +810,7 @@ pub fn run(app: &App) {
     let launch_config = launch_config
         .with_default_font(crate::ui::theme::FONT_FAMILY)
         .with_task(move |proxy| async move {
-            let visible = Rc::new(Cell::new(start_visible));
             while let Some(command) = popover_rx.next().await {
-                let visible = Rc::clone(&visible);
                 let make_window = Rc::clone(&make_window);
                 let _ = proxy
                     .post_callback(move |ctx| match command {
@@ -781,18 +820,12 @@ pub fn run(app: &App) {
                             with_popover(ctx, |w| token = ActivationToken::for_window(w));
                             let _ = answer.send(token);
                         }
-                        PopoverCommand::Hide => {
-                            with_popover(ctx, |w| w.set_visible(false));
-                            visible.set(false);
-                        }
+                        PopoverCommand::Hide => hide_popover(ctx),
+                        PopoverCommand::Dismiss => dismiss_popover(ctx),
                         PopoverCommand::Toggle(_) | PopoverCommand::Show if !popover_open(ctx) => {
                             ctx.launch_window(make_window(true));
-                            visible.set(true);
                         }
-                        PopoverCommand::Toggle(_) if visible.get() => {
-                            with_popover(ctx, |w| w.set_visible(false));
-                            visible.set(false);
-                        }
+                        PopoverCommand::Toggle(_) if popover_shown(ctx) => hide_popover(ctx),
                         PopoverCommand::Toggle(anchor) => {
                             with_popover(ctx, |w| {
                                 if let Some(position) = popover_position(anchor, w) {
@@ -801,14 +834,12 @@ pub fn run(app: &App) {
                                 w.set_visible(true);
                                 w.focus_window();
                             });
-                            visible.set(true);
                         }
                         PopoverCommand::Show => {
                             with_popover(ctx, |w| {
                                 w.set_visible(true);
                                 w.focus_window();
                             });
-                            visible.set(true);
                         }
                     })
                     .await;

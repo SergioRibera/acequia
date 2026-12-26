@@ -106,3 +106,7 @@ edited; a later entry that changes one says so.
 <a id="12-25-links-bring-the-browser-to-the-front"></a>
 
 - **2026-12-25 — Links carry an activation token.** A Wayland compositor raises another app's window only with a token asked for by the window that has the focus, and winit's own request sends no input serial, which niri refuses. istmo-opener asks for it with the popover's connection and hands it to the portal; the tray app gives the opener and the sign-in one `ActivationSource` that asks on the window's thread. A closed popover answers no token and the link opens as before.
+
+<a id="12-26-popover-closes-on-wayland"></a>
+
+- **2026-12-26 — The tray icon asks for the click, and hiding the popover closes it on Wayland.** istmo-tray opens the menu with the left click unless the tray says `PrimaryAction::Activate`, so the click of the entry above never reached the app. Wayland has no hidden windows and winit answers no visibility there: hiding closes the window, and a click on the icon with a window open always closes it. Escape closes it too; losing the focus does not, because closing throws away what was being typed.

@@ -10,6 +10,13 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+### Fixed
+
+- A click on the tray icon opens the window again: since 0.1.4 it opened the
+  menu, which no longer had an entry for it.
+- On Wayland, a second click on the icon and Escape close the window; they
+  did nothing there.
+
 ## [0.1.5] - 2026-12-25
 
 ### Added

@@ -22,7 +22,7 @@ topic you are about to change.
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 16 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 15 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 26 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 27 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 9 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -307,6 +307,7 @@ In each table, oldest first.
 | 2026-12-25 | [The tray icon opens the window with a click, and names the network as the app does](app.md#12-25-tray-click-and-name) |
 | 2026-12-25 | [The DNS filter's switch is locked in the app when the connection is](app.md#12-25-dns-switch-under-the-lock) |
 | 2026-12-25 | [Links carry an activation token](app.md#12-25-links-bring-the-browser-to-the-front) |
+| 2026-12-26 | [The tray icon asks for the click, and hiding the popover closes it on Wayland](app.md#12-26-popover-closes-on-wayland) |
 
 ### Organization analytics
 
