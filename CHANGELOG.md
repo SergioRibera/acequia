@@ -10,6 +10,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-25
+
 ### Added
 
 - Settings, "Requirements of this device": what this device meets of what a
@@ -28,6 +30,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 - The firewall of NixOS, and others that jump to chains of their own, is
   recognized.
 - "Check now" compares the version of acequia with the one asked for.
+- openSUSE, Void and image-based systems (Silverblue, Kinoite) tell their
+  updates and disk encryption.
 - The rule editor no longer shows made-up counts of devices that meet the
   requirements.
 

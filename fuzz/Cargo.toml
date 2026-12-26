@@ -29,12 +29,12 @@ tokio         = { version = "1.54", default-features = false, features = ["rt", 
 # The main workspace's patches: the istmo crates and zudp come from git until
 # their next release (see the root Cargo.toml).
 [patch.crates-io]
-istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
-istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
-istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
-istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
-istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
-istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "f18cd0d50c4c91561f62cdc76e9036aa1e275eb2" }
+istmo-build           = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
+istmo-core            = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
+istmo-macros          = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
+istmo-plugins         = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
+istmo-plugins-schema  = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
+istmo-vpn             = { git = "https://github.com/SergioRibera/istmo", rev = "4411cb8c4d65b0b557d672a22c3dd4607bbf3d64" }
 zudp                  = { git = "https://github.com/OxidShell/zudp", rev = "678907a25a9dd0926cb6c1c9fbfc1065ee2b4734" }
 
 [profile.release]

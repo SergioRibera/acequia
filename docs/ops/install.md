@@ -72,7 +72,7 @@ The flake has a module for the client, app included:
 
 ```nix
 {
-  inputs.acequia.url = "github:SergioRibera/acequia/v0.1.4";
+  inputs.acequia.url = "github:SergioRibera/acequia/v0.1.5";
 
   outputs = { nixpkgs, acequia, ... }: {
     nixosConfigurations.laptop = nixpkgs.lib.nixosSystem {
