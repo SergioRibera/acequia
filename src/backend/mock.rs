@@ -1419,6 +1419,9 @@ impl World {
             });
         }
         for port in &rule.ports {
+            if port.protocol == Protocol::Icmp {
+                continue;
+            }
             if port.to > 65_535 || port.from > 65_535 || port.from == 0 {
                 errors.push(FieldError {
                     field: Field::Ports,

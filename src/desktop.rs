@@ -4,12 +4,13 @@
 use acequia_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use acequia_ipc::{Client, Event, LoginState, Reply, Request, SessionState, Topics, TunnelState};
 use freya::prelude::*;
-use futures_channel::mpsc::{UnboundedSender, unbounded};
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_channel::oneshot;
 use futures_util::StreamExt;
 use istmo::plugins::{DocumentsPublisher, Startup};
@@ -21,6 +22,10 @@ use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
 use crate::ui::shell::Feed;
 use crate::ui::theme::{FONTS, FormFactor, Insets, SystemTheme};
+
+/// Starts the app without opening its window: another program asked for an
+/// action (`linux/rs.sergioribera.acequia.service`).
+pub const BACKGROUND: &str = "--background";
 
 /// Popover size: the tray boards are 360 by 600.
 const POPOVER: (f64, f64) = (360., 600.);
@@ -91,19 +96,17 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     // publishes them on its deep-link queue (`backend::links`) and
     // forwards those of a second launch to this instance.
     let key = istmo::single_instance!();
+    let arguments = std::env::args_os()
+        .skip(1)
+        .filter(|argument| argument != BACKGROUND);
     let startup = if istmo_autostart::is_supervised() {
         // Kept alive for a locked connection: a forward-and-exit would
         // be started again at once. Wait for a running instance to quit
         // (or be killed) and take its place.
-        DocumentsPublisher::take_over(
-            &runtime,
-            std::env::args_os().skip(1),
-            key.as_ref(),
-            SUPERVISED_POLL,
-        )
-        .map(Startup::Primary)
+        DocumentsPublisher::take_over(&runtime, arguments, key.as_ref(), SUPERVISED_POLL)
+            .map(Startup::Primary)
     } else {
-        DocumentsPublisher::start(&runtime, std::env::args_os().skip(1), key.as_ref())
+        DocumentsPublisher::start(&runtime, arguments, key.as_ref())
     };
     let launches = match startup {
         Ok(Startup::Forwarded) => return Ok(None),
@@ -118,9 +121,14 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
     runtime.register_host(OpenerHost::new(
         DesktopOpener::default().with_activation(ActivationSource::new(activation_token)),
     ));
+    let notifications = notifications(&runtime);
     runtime.register_host(istmo_notifications::NotificationsHost::new(
-        istmo_notifications::DesktopNotifications::default(),
+        notifications.clone(),
     ));
+    // Takes the app id on the bus now, not at the first notification: D-Bus
+    // may have started the app for an action.
+    #[cfg(target_os = "linux")]
+    notifications.attach(&runtime);
     runtime.register_host(istmo_autostart::AutostartHost::new(
         istmo_autostart::DesktopAutostart::new(istmo_autostart::autostart_config!()),
     ));
@@ -162,6 +170,51 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
         runtime,
         _launches: launches,
     }))
+}
+
+/// The notification host. The app id has one owner on the session bus, so it
+/// shares its connection with the actions other programs ask for, which must
+/// be served before the name is taken.
+#[cfg(target_os = "linux")]
+fn notifications(runtime: &Arc<Runtime>) -> istmo_notifications::DesktopNotifications {
+    let options = istmo_notifications::desktop::linux::LinuxOptions::new()
+        .with_app_id(env!("ISTMO_APP_BUNDLE_ID"));
+    let runtime = Arc::clone(runtime);
+    let start = move || (App::backend(), Rc::new(ActionDesk(runtime)) as Rc<_>);
+    let options = match crate::actions::offer(start) {
+        Some(connection) => options.with_connection(connection),
+        None => options,
+    };
+    istmo_notifications::DesktopNotifications::builder(options.start()).build()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn notifications(_runtime: &Arc<Runtime>) -> istmo_notifications::DesktopNotifications {
+    istmo_notifications::DesktopNotifications::default()
+}
+
+/// The clipboard and the window, for the actions.
+#[cfg(target_os = "linux")]
+struct ActionDesk(Arc<Runtime>);
+
+#[cfg(target_os = "linux")]
+impl crate::actions::Desk for ActionDesk {
+    fn copy_secret(
+        &self,
+        text: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool>>> {
+        let runtime = Arc::clone(&self.0);
+        Box::pin(async move { crate::platform::copy_secret(&runtime, text).await })
+    }
+
+    fn show(&self, link: String) -> bool {
+        // Before the look at the popover, for `run` to see one or the other.
+        SHOW_AT_START.store(true, Ordering::SeqCst);
+        LINKS.sender.unbounded_send(link).is_ok()
+            && POPOVER_COMMANDS
+                .get()
+                .is_none_or(|popover| popover.unbounded_send(PopoverCommand::Show).is_ok())
+    }
 }
 
 /// Answer a frame meant for a native backend that does not exist on
@@ -282,6 +335,25 @@ enum PopoverCommand {
 
 /// Where the browser openers reach the popover; empty until it runs.
 static POPOVER_COMMANDS: OnceLock<UnboundedSender<PopoverCommand>> = OnceLock::new();
+
+/// The links to open. They wait here for the interface: D-Bus may start the
+/// app for an action that opens a screen.
+struct Links {
+    sender: UnboundedSender<String>,
+    /// Until the interface takes it.
+    receiver: Mutex<Option<UnboundedReceiver<String>>>,
+}
+
+static LINKS: LazyLock<Links> = LazyLock::new(|| {
+    let (sender, receiver) = unbounded();
+    Links {
+        sender,
+        receiver: Mutex::new(Some(receiver)),
+    }
+});
+
+/// An action asked for the window, perhaps before the popover was there.
+static SHOW_AT_START: AtomicBool = AtomicBool::new(false);
 
 /// A token for the link just clicked in the popover.
 async fn activation_token() -> Option<ActivationToken> {
@@ -607,6 +679,9 @@ fn popover_position(
 
 thread_local! {
     static POPOVER_ID: Cell<Option<winit::window::WindowId>> = const { Cell::new(None) };
+    /// The window was asked for and had no focus yet, which it reports as
+    /// if the focus had gone elsewhere.
+    static POPOVER_ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the popover window exists (closing it destroys it).
@@ -644,10 +719,13 @@ fn hide_popover(ctx: &RendererContext) {
 /// Hides the popover as asked from inside it. Where hiding closes it, only
 /// Escape does: losing the focus would throw away what was being typed.
 fn dismiss_popover(ctx: &RendererContext) {
+    let asked = POPOVER_ASKED.replace(false);
     let keeps = POPOVER_ID
         .with(Cell::get)
         .and_then(|id| ctx.windows().get(&id))
-        .is_some_and(|app| app.window().is_visible().is_none() && !app.window().has_focus());
+        .is_some_and(|app| {
+            (asked || app.window().is_visible().is_none()) && !app.window().has_focus()
+        });
     if !keeps {
         hide_popover(ctx);
     }
@@ -670,7 +748,13 @@ pub fn run(app: &App) {
     let platform = Rc::new(IstmoPlatform::new(&runtime));
     let (popover_tx, mut popover_rx) = unbounded::<PopoverCommand>();
     let _ = POPOVER_COMMANDS.set(popover_tx.clone());
-    let (link_tx, link_rx) = unbounded::<String>();
+    let link_tx = LINKS.sender.clone();
+    let link_rx = LINKS
+        .receiver
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| unbounded().1);
     let (theme_tx, theme_rx) = unbounded::<SystemTheme>();
 
     // OS theme through istmo: the desktop publisher samples the system
@@ -696,7 +780,7 @@ pub fn run(app: &App) {
             .as_ref(),
     );
     // The latest system theme, for windows opened again later.
-    let latest = Arc::new(std::sync::Mutex::new(system_now));
+    let latest = Arc::new(Mutex::new(system_now));
     if let Some(theme) = theme {
         let stream = theme.stream();
         let _ = std::thread::Builder::new()
@@ -763,7 +847,7 @@ pub fn run(app: &App) {
     // builds also open it with `ACEQUIA_POPOVER=open`.
     let open =
         cfg!(debug_assertions) && std::env::var("ACEQUIA_POPOVER").is_ok_and(|v| v == "open");
-    let start_visible = tray.is_none() || open;
+    let start_visible = tray.is_none() || open || SHOW_AT_START.load(Ordering::SeqCst);
 
     let config = app.config(
         platform,
@@ -800,10 +884,15 @@ pub fn run(app: &App) {
         }
         window
     });
-    let first_window = make_window(start_visible);
-    let mut launch_config = LaunchConfig::new()
-        .with_exit_on_close(false)
-        .with_window(first_window);
+    let mut launch_config = LaunchConfig::new().with_exit_on_close(false);
+    if start_visible {
+        POPOVER_ASKED.set(true);
+    }
+    // Freya shows every window it creates, so in the background there is
+    // none until somebody asks for it.
+    if start_visible || !std::env::args_os().any(|argument| argument == BACKGROUND) {
+        launch_config = launch_config.with_window(make_window(start_visible));
+    }
     for (name, bytes) in FONTS {
         launch_config = launch_config.with_font(name, bytes);
     }
@@ -822,7 +911,17 @@ pub fn run(app: &App) {
                         }
                         PopoverCommand::Hide => hide_popover(ctx),
                         PopoverCommand::Dismiss => dismiss_popover(ctx),
-                        PopoverCommand::Toggle(_) | PopoverCommand::Show if !popover_open(ctx) => {
+                        PopoverCommand::Toggle(anchor) if !popover_open(ctx) => {
+                            POPOVER_ASKED.set(true);
+                            ctx.launch_window(make_window(true));
+                            with_popover(ctx, |w| {
+                                if let Some(position) = popover_position(anchor, w) {
+                                    w.set_outer_position(position);
+                                }
+                            });
+                        }
+                        PopoverCommand::Show if !popover_open(ctx) => {
+                            POPOVER_ASKED.set(true);
                             ctx.launch_window(make_window(true));
                         }
                         PopoverCommand::Toggle(_) if popover_shown(ctx) => hide_popover(ctx),

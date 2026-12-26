@@ -1,0 +1,1855 @@
+{
+  "version": 0,
+  "actions": [
+    {
+      "id": "show-status",
+      "title": "Show VPN Status",
+      "title[es]": "Ver el estado de la VPN",
+      "description": "Says whether this computer is connected to its acequia network, its name and address there, the exit node in use, whether the DNS filter is on and the roles of the person.",
+      "effect": "read"
+    },
+    {
+      "id": "connect",
+      "title": "Connect the VPN",
+      "title[es]": "Conectar la VPN",
+      "description": "Connects this computer to its acequia network.",
+      "effect": "change"
+    },
+    {
+      "id": "disconnect",
+      "title": "Disconnect the VPN",
+      "title[es]": "Desconectar la VPN",
+      "description": "Disconnects this computer from its acequia network. The devices of the network stop being reachable, and traffic stops using the exit node and the DNS filter.",
+      "effect": "destroy"
+    },
+    {
+      "id": "list-devices",
+      "title": "List Network Devices",
+      "title[es]": "Ver los dispositivos de la red",
+      "description": "Lists the devices of the network this computer may see, with their owner, groups and whether they are online. Latencies are in milliseconds.",
+      "effect": "read"
+    },
+    {
+      "id": "show-device",
+      "title": "Show Device",
+      "title[es]": "Ver un dispositivo",
+      "description": "Shows the addresses and the DNS name of a device of the network, and whether this computer may reach it.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "ping-device",
+      "title": "Ping Device",
+      "title[es]": "Hacer ping a un dispositivo",
+      "description": "Measures the round trip to a device of the network, in milliseconds.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "explain-my-access",
+      "title": "Explain My Access to Device",
+      "title[es]": "Explicar mi acceso a un dispositivo",
+      "description": "Says why this computer may or may not reach a device of the network, and what is missing.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-exit-nodes",
+      "title": "List Exit Nodes",
+      "title[es]": "Ver las salidas a internet",
+      "description": "Lists the exit nodes this computer may use to reach the internet, and which one is in use.",
+      "effect": "read"
+    },
+    {
+      "id": "use-exit-node",
+      "title": "Use Exit Node",
+      "title[es]": "Usar una salida a internet",
+      "description": "Sends all the internet traffic of this computer through an exit node.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "exit_node": {
+            "type": "string",
+            "description": "The name of the exit node, as list-exit-nodes shows it."
+          }
+        },
+        "required": ["exit_node"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "stop-exit-node",
+      "title": "Stop Using Exit Node",
+      "title[es]": "Dejar de usar la salida a internet",
+      "description": "Sends the internet traffic of this computer directly again, which shows its real address to the sites it visits.",
+      "effect": "destroy"
+    },
+    {
+      "id": "set-local-network",
+      "title": "Allow Local Network",
+      "title[es]": "Permitir la red local",
+      "description": "Chooses whether this computer still reaches the devices of its local network, such as printers, while it uses an exit node.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": { "allowed": { "type": "boolean" } },
+        "required": ["allowed"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-dns-filter",
+      "title": "Show DNS Filter",
+      "title[es]": "Ver el filtro DNS",
+      "description": "Says whether the DNS filter is on, how many names it blocked, its lists, and the names allowed for the person.",
+      "effect": "read"
+    },
+    {
+      "id": "turn-on-dns-filter",
+      "title": "Turn On DNS Filter",
+      "title[es]": "Activar el filtro DNS",
+      "description": "Turns on the DNS filter of this computer.",
+      "effect": "change"
+    },
+    {
+      "id": "turn-off-dns-filter",
+      "title": "Turn Off DNS Filter",
+      "title[es]": "Desactivar el filtro DNS",
+      "description": "Turns off the DNS filter of this computer: ads, trackers and malicious sites stop being blocked.",
+      "effect": "destroy"
+    },
+    {
+      "id": "list-blocked-names",
+      "title": "List Blocked Names",
+      "title[es]": "Ver los nombres bloqueados",
+      "description": "Lists the names that the DNS filter blocked lately on this computer, with the list that blocks each one. They tell which sites its programs tried to open.",
+      "effect": "read"
+    },
+    {
+      "id": "clear-blocked-names",
+      "title": "Clear Blocked Names",
+      "title[es]": "Borrar los nombres bloqueados",
+      "description": "Deletes the list of blocked names kept on this computer. It cannot be recovered.",
+      "effect": "destroy"
+    },
+    {
+      "id": "record-blocked-names",
+      "title": "Record Blocked Names",
+      "title[es]": "Guardar los nombres bloqueados",
+      "description": "Chooses whether this computer keeps the list of the names that the DNS filter blocks.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": { "recording": { "type": "boolean" } },
+        "required": ["recording"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "request-access",
+      "title": "Request Access to Device",
+      "title[es]": "Pedir acceso a un dispositivo",
+      "description": "Asks the administrators of the organization for access to a device. They see who asks and the note.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          },
+          "note": { "type": "string", "description": "Why; the administrators read it." }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "request-unblock",
+      "title": "Request to Unblock Name",
+      "title[es]": "Pedir que se desbloquee un nombre",
+      "description": "Asks the administrators of the organization to stop blocking a name. They see who asks, the name and the note.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Such as example.org." },
+          "note": { "type": "string", "description": "Why; the administrators read it." }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-my-requests",
+      "title": "List My Requests",
+      "title[es]": "Ver mis pedidos",
+      "description": "Lists what the person asked the administrators for, and what they answered.",
+      "effect": "read"
+    },
+    {
+      "id": "show-account",
+      "title": "Show Account",
+      "title[es]": "Ver la cuenta",
+      "description": "Shows the name and the email of the person in the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "list-my-devices",
+      "title": "List My Devices",
+      "title[es]": "Ver mis dispositivos",
+      "description": "Lists the devices of the person in the organization, and in how many days each one has to sign in again.",
+      "effect": "read"
+    },
+    {
+      "id": "check-requirements",
+      "title": "Check Device Requirements",
+      "title[es]": "Revisar los requisitos del equipo",
+      "description": "Checks what the organization may require of this computer, such as an encrypted disk or a firewall, and says how to meet what is missing.",
+      "effect": "read"
+    },
+    {
+      "id": "list-networks",
+      "title": "List Saved Networks",
+      "title[es]": "Ver las redes guardadas",
+      "description": "Lists the acequia networks saved on this computer, and which one is active.",
+      "effect": "read"
+    },
+    {
+      "id": "switch-network",
+      "title": "Switch Network",
+      "title[es]": "Cambiar de red",
+      "description": "Makes another saved network the active one. When that would send traffic outside an exit node, it opens the window for the person to confirm it there.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "network": {
+            "type": "string",
+            "description": "The name or the domain of the saved network."
+          }
+        },
+        "required": ["network"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rename-network",
+      "title": "Rename Saved Network",
+      "title[es]": "Renombrar una red guardada",
+      "description": "Changes the name a saved network has on this computer.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "network": {
+            "type": "string",
+            "description": "The name or the domain of the saved network."
+          },
+          "name": { "type": "string" }
+        },
+        "required": ["network", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "remove-network",
+      "title": "Remove Saved Network",
+      "title[es]": "Quitar una red guardada",
+      "description": "Removes a saved network from this computer. Joining it again takes a new invitation.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "network": {
+            "type": "string",
+            "description": "The name or the domain of the saved network."
+          },
+          "leave": {
+            "type": "boolean",
+            "description": "Whether this computer also leaves the organization; without it the organization keeps listing it."
+          }
+        },
+        "required": ["network", "leave"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "log-out",
+      "title": "Log Out of Network",
+      "title[es]": "Salir de la red",
+      "description": "Forgets the active network on this computer. The organization keeps listing the device; joining again takes a new invitation.",
+      "effect": "destroy"
+    },
+    {
+      "id": "show-diagnostics",
+      "title": "Show Diagnostics",
+      "title[es]": "Ver el diagnóstico",
+      "description": "Shows the state of the service, the coordinator and the connection to the internet, and the last error.",
+      "effect": "read"
+    },
+    {
+      "id": "export-logs",
+      "title": "Export Logs",
+      "title[es]": "Exportar los registros",
+      "description": "Returns the recent logs of acequia as a text file. They may name devices and addresses.",
+      "effect": "read"
+    },
+    {
+      "id": "create-diagnostics-report",
+      "title": "Create Diagnostics Report",
+      "title[es]": "Crear un informe de diagnóstico",
+      "description": "Returns a text file to send to whoever helps with a problem.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "include_names": {
+            "type": "boolean",
+            "description": "Whether it says the names of devices and networks; hidden when left out."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "check-updates",
+      "title": "Check for Updates",
+      "title[es]": "Buscar actualizaciones",
+      "description": "Says whether there is a new version of acequia.",
+      "effect": "read"
+    },
+    {
+      "id": "open-screen",
+      "title": "Open Screen",
+      "title[es]": "Abrir una pantalla",
+      "description": "Opens the window of acequia on a screen, for what the person does there. The last ones are for administrators.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "screen": {
+            "type": "string",
+            "enum": [
+              "network",
+              "exit-node",
+              "dns",
+              "networks",
+              "my-requests",
+              "settings",
+              "updates",
+              "sign-in-again",
+              "pending-devices",
+              "rules",
+              "changes",
+              "requests",
+              "exit-nodes",
+              "integrations",
+              "directory",
+              "analytics",
+              "privacy"
+            ]
+          }
+        },
+        "required": ["screen"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "open-invitation",
+      "title": "Open Invitation",
+      "title[es]": "Abrir una invitación",
+      "description": "Opens an invitation link in the window of acequia, which shows the network and asks the person before joining it.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "link": {
+            "type": "string",
+            "description": "An acequia:// or https:// invitation link."
+          }
+        },
+        "required": ["link"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-organization",
+      "title": "Show Organization",
+      "title[es]": "Ver la organización",
+      "description": "Counts the people, groups, rules and exit nodes of the organization, and what waits for an administrator. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "list-pending-devices",
+      "title": "List Pending Devices",
+      "title[es]": "Ver los dispositivos pendientes",
+      "description": "Lists the devices that wait for an administrator to let them in, with the code each one shows. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "approve-device",
+      "title": "Approve Device",
+      "title[es]": "Aprobar un dispositivo",
+      "description": "Lets a device that waits into the network. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The name of the device, as list-pending-devices shows it."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code list-pending-devices shows for it. It must be the one on the screen of the device."
+          }
+        },
+        "required": ["device", "code"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "reject-device",
+      "title": "Reject Device",
+      "title[es]": "Rechazar un dispositivo",
+      "description": "Turns away a device that waits to enter the network. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The name of the device, as list-pending-devices shows it."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code list-pending-devices shows for it. It must be the one on the screen of the device."
+          }
+        },
+        "required": ["device", "code"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-invitations",
+      "title": "List Invitations",
+      "title[es]": "Ver las invitaciones",
+      "description": "Lists the invitations to the organization, without their links. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "create-invitation",
+      "title": "Create Invitation",
+      "title[es]": "Crear una invitación",
+      "description": "Creates a link that lets devices into the organization and copies it to the clipboard of the person for 2 minutes. The link is not returned. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "for": {
+            "type": "string",
+            "description": "new-person creates someone called person; person adds devices to someone who exists; guest is for someone without an account.",
+            "enum": ["new-person", "person", "guest"]
+          },
+          "person": {
+            "type": "string",
+            "description": "The name of the new person, or the name or email of the one who exists. Not for a guest."
+          },
+          "groups": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The names of the groups they enter."
+          },
+          "uses": {
+            "type": "integer",
+            "description": "How many devices it lets in; 1 when left out.",
+            "minimum": 1
+          },
+          "expires_days": {
+            "type": "integer",
+            "description": "Days until it expires; 7 when left out.",
+            "minimum": 1
+          },
+          "needs_approval": {
+            "type": "boolean",
+            "description": "Whether an administrator has to approve each device."
+          }
+        },
+        "required": ["for"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "revoke-invitation",
+      "title": "Revoke Invitation",
+      "title[es]": "Revocar una invitación",
+      "description": "Stops an invitation from letting in more devices. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "invitation": {
+            "type": "string",
+            "description": "The reference that list-invitations returns."
+          },
+          "for": {
+            "type": "string",
+            "description": "Who it is for, exactly as list-invitations returns it: the person sees it when they are asked."
+          }
+        },
+        "required": ["invitation", "for"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-people",
+      "title": "List People",
+      "title[es]": "Ver las personas",
+      "description": "Lists the people of the organization. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Only those that contain this text." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-person",
+      "title": "Show Person",
+      "title[es]": "Ver a una persona",
+      "description": "Shows someone of the organization with their devices and groups. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          }
+        },
+        "required": ["person"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rename-person",
+      "title": "Rename Person",
+      "title[es]": "Renombrar a una persona",
+      "description": "Changes the name of someone of the organization. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          },
+          "name": { "type": "string" }
+        },
+        "required": ["person", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "suspend-person",
+      "title": "Suspend Person",
+      "title[es]": "Suspender a una persona",
+      "description": "Disconnects all the devices of someone and keeps them out until they are restored. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          }
+        },
+        "required": ["person"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "restore-person",
+      "title": "Restore Person",
+      "title[es]": "Restaurar a una persona",
+      "description": "Lets the devices of someone suspended connect again. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          }
+        },
+        "required": ["person"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-person",
+      "title": "Delete Person",
+      "title[es]": "Eliminar a una persona",
+      "description": "Deletes someone from the organization and revokes all their devices. It cannot be undone. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          }
+        },
+        "required": ["person"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rename-device",
+      "title": "Rename Device",
+      "title[es]": "Renombrar un dispositivo",
+      "description": "Changes the name of a device of the organization, and with it its DNS name. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          },
+          "name": { "type": "string" }
+        },
+        "required": ["device", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "revoke-device",
+      "title": "Revoke Device",
+      "title[es]": "Revocar un dispositivo",
+      "description": "Takes a device out of the organization. It needs a new invitation to come back. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "renew-device",
+      "title": "Renew Device",
+      "title[es]": "Renovar un dispositivo",
+      "description": "Gives a device more time before it has to sign in again. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-device-requirements",
+      "title": "Show Requirements of Device",
+      "title[es]": "Ver los requisitos de un dispositivo",
+      "description": "Shows what a device last reported about the requirements of the organization, such as an encrypted disk. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The full name of the device, as listed."
+          }
+        },
+        "required": ["device"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-groups",
+      "title": "List Groups",
+      "title[es]": "Ver los grupos",
+      "description": "Lists the groups of the organization. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Only those that contain this text." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-group",
+      "title": "Show Group",
+      "title[es]": "Ver un grupo",
+      "description": "Shows the members of a group and the rules that name it. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "description": "The full name of the group." }
+        },
+        "required": ["group"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create-group",
+      "title": "Create Group",
+      "title[es]": "Crear un grupo",
+      "description": "Creates an empty group in the organization. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "name": { "type": "string" } },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rename-group",
+      "title": "Rename Group",
+      "title[es]": "Renombrar un grupo",
+      "description": "Changes the name of a group. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "description": "The full name of the group." },
+          "name": { "type": "string" }
+        },
+        "required": ["group", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-group",
+      "title": "Delete Group",
+      "title[es]": "Eliminar un grupo",
+      "description": "Deletes a group. Its members lose what the rules give to the group. It cannot be undone. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "description": "The full name of the group." }
+        },
+        "required": ["group"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "add-to-group",
+      "title": "Add People to Group",
+      "title[es]": "Agregar personas a un grupo",
+      "description": "Puts people in a group, which gives them what its rules allow. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "description": "The full name of the group." },
+          "people": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The full name or the email of each person.",
+            "minItems": 1
+          }
+        },
+        "required": ["group", "people"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "remove-from-group",
+      "title": "Remove People from Group",
+      "title[es]": "Quitar personas de un grupo",
+      "description": "Takes people out of a group, and with it what its rules allow. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "group": { "type": "string", "description": "The full name of the group." },
+          "people": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The full name or the email of each person.",
+            "minItems": 1
+          }
+        },
+        "required": ["group", "people"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-roles",
+      "title": "List Roles",
+      "title[es]": "Ver los roles",
+      "description": "Lists the administration roles, what each one allows and who has it. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "give-role",
+      "title": "Give Role",
+      "title[es]": "Dar un rol",
+      "description": "Makes someone an administrator of the organization. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          },
+          "role": {
+            "type": "string",
+            "enum": ["owner", "network-admin", "people-admin", "auditor"]
+          }
+        },
+        "required": ["person", "role"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "take-role",
+      "title": "Take Role Away",
+      "title[es]": "Quitar un rol",
+      "description": "Takes an administration role away from someone. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The full name or the email of the person."
+          },
+          "role": {
+            "type": "string",
+            "enum": ["owner", "network-admin", "people-admin", "auditor"]
+          }
+        },
+        "required": ["person", "role"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-requests",
+      "title": "List Requests of People",
+      "title[es]": "Ver los pedidos de las personas",
+      "description": "Lists the devices and the blocked names that people ask for. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "answered": {
+            "type": "boolean",
+            "description": "Lists the answered ones instead of those that wait."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "answer-request",
+      "title": "Answer Request",
+      "title[es]": "Responder un pedido",
+      "description": "Tells someone whether what they asked for was granted. It changes no rule: allow the access or the name first. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string",
+            "description": "The reference that list-requests returns."
+          },
+          "person": {
+            "type": "string",
+            "description": "Who asks, exactly as list-requests returns it: the person sees it when they are asked."
+          },
+          "subject": {
+            "type": "string",
+            "description": "What for, exactly as list-requests returns it."
+          },
+          "granted": { "type": "boolean" },
+          "reason": { "type": "string", "description": "Shown to whoever asked." }
+        },
+        "required": ["request", "person", "subject", "granted"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-rules",
+      "title": "List Access Rules",
+      "title[es]": "Ver las reglas de acceso",
+      "description": "Lists the rules that say who reaches what in the organization. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Only those that contain this text." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-rule",
+      "title": "Show Access Rule",
+      "title[es]": "Ver una regla de acceso",
+      "description": "Shows one rule in full. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The name of the rule, as list-rules shows it."
+          }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "create-rule",
+      "title": "Create Access Rule",
+      "title[es]": "Crear una regla de acceso",
+      "description": "Creates a rule that allows or blocks access between devices of the organization. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "effect": {
+            "type": "string",
+            "description": "allow when left out in a new rule. A rule that blocks beats those that allow.",
+            "enum": ["allow", "block"]
+          },
+          "who": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it is for. Each one is everyone, group:NAME, person:NAME or device:NAME.",
+            "minItems": 1
+          },
+          "who_except": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it leaves out, written the same way."
+          },
+          "reaches": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "What they reach. Each one is everyone, own-devices, group:NAME, person:NAME, device:NAME or internet:EXIT-NODE.",
+            "minItems": 1
+          },
+          "reaches_except": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "What it leaves out, written the same way."
+          },
+          "ports": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Such as tcp/22, udp/1000-2000 or icmp; every one when empty."
+          },
+          "schedule": {
+            "type": "object",
+            "description": "When it applies; always when left out.",
+            "properties": {
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                },
+                "minItems": 1
+              },
+              "from": { "type": "string", "description": "Such as 09:00." },
+              "to": { "type": "string", "description": "Such as 18:00." },
+              "zone": {
+                "type": "string",
+                "description": "An IANA time zone, such as America/La_Paz; the one of this computer when left out."
+              }
+            },
+            "required": ["days", "from", "to"],
+            "additionalProperties": false
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "system-up-to-date",
+                "disk-encrypted",
+                "screen-lock",
+                "firewall",
+                "acequia-version"
+              ]
+            },
+            "description": "What their device has to meet."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["who", "reaches"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "change-rule",
+      "title": "Change Access Rule",
+      "title[es]": "Cambiar una regla de acceso",
+      "description": "Changes the parts of a rule that are given and keeps the rest; a list replaces the whole list. Rules written by hand cannot be changed this way. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The name of the rule, as list-rules shows it."
+          },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "effect": { "type": "string", "enum": ["allow", "block"] },
+          "who": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it is for. Each one is everyone, group:NAME, person:NAME or device:NAME.",
+            "minItems": 1
+          },
+          "who_except": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it leaves out, written the same way."
+          },
+          "reaches": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "What they reach. Each one is everyone, own-devices, group:NAME, person:NAME, device:NAME or internet:EXIT-NODE.",
+            "minItems": 1
+          },
+          "reaches_except": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "What it leaves out, written the same way."
+          },
+          "ports": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Such as tcp/22, udp/1000-2000 or icmp; every one when empty."
+          },
+          "schedule": {
+            "type": ["object", "null"],
+            "description": "When it applies; null for always.",
+            "properties": {
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                },
+                "minItems": 1
+              },
+              "from": { "type": "string", "description": "Such as 09:00." },
+              "to": { "type": "string", "description": "Such as 18:00." },
+              "zone": {
+                "type": "string",
+                "description": "An IANA time zone, such as America/La_Paz; the one of this computer when left out."
+              }
+            },
+            "required": ["days", "from", "to"],
+            "additionalProperties": false
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "system-up-to-date",
+                "disk-encrypted",
+                "screen-lock",
+                "firewall",
+                "acequia-version"
+              ]
+            },
+            "description": "What their device has to meet."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "turn-on-rule",
+      "title": "Turn On Access Rule",
+      "title[es]": "Activar una regla de acceso",
+      "description": "Applies a rule that was off. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The name of the rule, as list-rules shows it."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "turn-off-rule",
+      "title": "Turn Off Access Rule",
+      "title[es]": "Desactivar una regla de acceso",
+      "description": "Stops applying a rule without deleting it. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The name of the rule, as list-rules shows it."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-rule",
+      "title": "Delete Access Rule",
+      "title[es]": "Eliminar una regla de acceso",
+      "description": "Deletes a rule. restore-version can bring it back. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "The name of the rule, as list-rules shows it."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "explain-access",
+      "title": "Explain Access",
+      "title[es]": "Explicar un acceso",
+      "description": "Says whether a device reaches another one now, and which rules decide it. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The full name of the device that connects."
+          },
+          "to": {
+            "type": "string",
+            "description": "The full name of the device it reaches."
+          },
+          "port": {
+            "type": "integer",
+            "description": "Any when left out.",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": ["from", "to"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-changes",
+      "title": "List Pending Changes",
+      "title[es]": "Ver los cambios pendientes",
+      "description": "Lists the changes to the organization that wait for the approval of another administrator. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "type": "string",
+            "description": "to-approve when left out.",
+            "enum": ["to-approve", "mine", "closed"]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-change",
+      "title": "Show Pending Change",
+      "title[es]": "Ver un cambio pendiente",
+      "description": "Shows what a change does and how many devices gain or lose access, and returns the reference to approve or reject exactly that. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "change": {
+            "type": "string",
+            "description": "The reference that list-changes returns."
+          }
+        },
+        "required": ["change"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "approve-change",
+      "title": "Approve Change",
+      "title[es]": "Aprobar un cambio",
+      "description": "Applies a change that another administrator asked for. Read it first with show-change. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "change": {
+            "type": "string",
+            "description": "The reference that show-change returns, which includes what was read."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The summary of that change, exactly as show-change returns it: the person sees it when they are asked."
+          }
+        },
+        "required": ["change", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "reject-change",
+      "title": "Reject Change",
+      "title[es]": "Rechazar un cambio",
+      "description": "Turns down a change that another administrator asked for. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "change": {
+            "type": "string",
+            "description": "The reference that show-change returns, which includes what was read."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The summary of that change, exactly as show-change returns it: the person sees it when they are asked."
+          },
+          "reason": { "type": "string", "description": "Shown to its author." }
+        },
+        "required": ["change", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "withdraw-change",
+      "title": "Withdraw Change",
+      "title[es]": "Retirar un cambio",
+      "description": "Takes back a change of the person that waits for approval. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "change": {
+            "type": "string",
+            "description": "The reference that show-change returns, which includes what was read."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The summary of that change, exactly as show-change returns it: the person sees it when they are asked."
+          }
+        },
+        "required": ["change", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-history",
+      "title": "Show History of Changes",
+      "title[es]": "Ver el historial de cambios",
+      "description": "Lists the versions of the rules of the organization: who changed what and who approved it. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": { "type": "string", "description": "Only the changes of this rule." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "undo-version",
+      "title": "Undo Version",
+      "title[es]": "Deshacer una versión",
+      "description": "Undoes what one version of the history changed and keeps the later ones. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "The number that show-history returns.",
+            "minimum": 1
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["version"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "restore-version",
+      "title": "Restore Version",
+      "title[es]": "Restaurar una versión",
+      "description": "Takes the rules back to how they were in a version of the history, without the later changes. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "description": "The number that show-history returns.",
+            "minimum": 1
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["version"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-organization-exit-nodes",
+      "title": "List Exit Nodes of Organization",
+      "title[es]": "Ver las salidas de la organización",
+      "description": "Lists every exit node of the organization, with those that wait for approval. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "approve-exit-node",
+      "title": "Approve Exit Node",
+      "title[es]": "Aprobar una salida",
+      "description": "Lets a device carry the internet traffic of others. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "exit_node": {
+            "type": "string",
+            "description": "The name that list-organization-exit-nodes returns."
+          }
+        },
+        "required": ["exit_node"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "reject-exit-node",
+      "title": "Reject Exit Node",
+      "title[es]": "Rechazar una salida",
+      "description": "Stops a device from carrying the internet traffic of others; those who use it lose their exit. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "exit_node": {
+            "type": "string",
+            "description": "The name that list-organization-exit-nodes returns."
+          }
+        },
+        "required": ["exit_node"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-dns-lists",
+      "title": "List Block Lists",
+      "title[es]": "Ver las listas de bloqueo",
+      "description": "Lists the block lists of the DNS filter of the organization. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "add-dns-list",
+      "title": "Add Block List",
+      "title[es]": "Agregar una lista de bloqueo",
+      "description": "Adds a block list to the DNS filter, from an address or a file. It blocks nothing until a DNS rule uses it. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "url": {
+            "type": "string",
+            "description": "An https:// address, read again as it changes. Either this or a file."
+          },
+          "file": {
+            "type": "string",
+            "description": "A text file with the names.",
+            "format": "file"
+          },
+          "format": {
+            "type": "string",
+            "description": "Needed with an address; found out from a file.",
+            "enum": ["hosts", "domains", "adblock"]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Shown to people when it blocks something."
+          },
+          "notify": {
+            "type": "boolean",
+            "description": "Whether people get a notification when it blocks something."
+          },
+          "people_may_ask": {
+            "type": "boolean",
+            "description": "Whether people may ask to unblock its names; true when left out."
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "refresh-dns-list",
+      "title": "Refresh Block List",
+      "title[es]": "Actualizar una lista de bloqueo",
+      "description": "Downloads a block list again. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "list": { "type": "string", "description": "The name of the block list." }
+        },
+        "required": ["list"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-dns-list",
+      "title": "Delete Block List",
+      "title[es]": "Eliminar una lista de bloqueo",
+      "description": "Deletes a block list; its names stop being blocked. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "list": { "type": "string", "description": "The name of the block list." }
+        },
+        "required": ["list"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-dns-rules",
+      "title": "List DNS Rules",
+      "title[es]": "Ver las reglas DNS",
+      "description": "Lists the rules that say for whom names are blocked or allowed. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "create-dns-rule",
+      "title": "Create DNS Rule",
+      "title[es]": "Crear una regla DNS",
+      "description": "Blocks or allows names for people, with block lists or one by one. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "effect": { "type": "string", "enum": ["allow", "block"] },
+          "who": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it is for. Each one is everyone, group:NAME, person:NAME or device:NAME.",
+            "minItems": 1
+          },
+          "who_except": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Who it leaves out, written the same way."
+          },
+          "lists": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The names of block lists."
+          },
+          "names": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Such as example.org, which includes what is under it."
+          },
+          "block_browser_dns": {
+            "type": "boolean",
+            "description": "Whether to block also the encrypted DNS of browsers, which skips the filter."
+          },
+          "schedule": {
+            "type": "object",
+            "description": "When it applies; always when left out.",
+            "properties": {
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                },
+                "minItems": 1
+              },
+              "from": { "type": "string", "description": "Such as 09:00." },
+              "to": { "type": "string", "description": "Such as 18:00." },
+              "zone": {
+                "type": "string",
+                "description": "An IANA time zone, such as America/La_Paz; the one of this computer when left out."
+              }
+            },
+            "required": ["days", "from", "to"],
+            "additionalProperties": false
+          },
+          "until": {
+            "type": "string",
+            "description": "When it ends, such as 2026-12-31T18:00:00Z; never when left out."
+          },
+          "tell_people": {
+            "type": "boolean",
+            "description": "Whether to tell the people it is for."
+          },
+          "note": {
+            "type": "string",
+            "description": "For the other administrators and the history."
+          }
+        },
+        "required": ["name", "effect", "who"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "turn-on-dns-rule",
+      "title": "Turn On DNS Rule",
+      "title[es]": "Activar una regla DNS",
+      "description": "Applies a DNS rule that was off. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": { "type": "string", "description": "The name of the DNS rule." }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "turn-off-dns-rule",
+      "title": "Turn Off DNS Rule",
+      "title[es]": "Desactivar una regla DNS",
+      "description": "Stops applying a DNS rule without deleting it. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": { "type": "string", "description": "The name of the DNS rule." }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-dns-rule",
+      "title": "Delete DNS Rule",
+      "title[es]": "Eliminar una regla DNS",
+      "description": "Deletes a DNS rule. It may wait for the approval of another administrator; the result says whether it applies already. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "rule": { "type": "string", "description": "The name of the DNS rule." }
+        },
+        "required": ["rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "explain-dns",
+      "title": "Explain Blocked Name",
+      "title[es]": "Explicar un nombre bloqueado",
+      "description": "Says whether a name is blocked for someone, and which rule and list decide it. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "who": {
+            "type": "string",
+            "description": "One of everyone, group:NAME, person:NAME or device:NAME."
+          },
+          "name": { "type": "string", "description": "Such as example.org." }
+        },
+        "required": ["who", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "lock-dns-filter",
+      "title": "Lock DNS Filter",
+      "title[es]": "Impedir que apaguen el filtro DNS",
+      "description": "Keeps people from turning off the DNS filter on their devices. For administrators of the organization.",
+      "effect": "destroy"
+    },
+    {
+      "id": "unlock-dns-filter",
+      "title": "Unlock DNS Filter",
+      "title[es]": "Permitir que apaguen el filtro DNS",
+      "description": "Lets people turn off the DNS filter on their devices. For administrators of the organization.",
+      "effect": "destroy"
+    },
+    {
+      "id": "show-settings",
+      "title": "Show Organization Settings",
+      "title[es]": "Ver los ajustes de la organización",
+      "description": "Shows the settings of the organization. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "change-settings",
+      "title": "Change Organization Settings",
+      "title[es]": "Cambiar los ajustes de la organización",
+      "description": "Changes the settings that are given and keeps the rest. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "requirement_report_hours": {
+            "type": "integer",
+            "description": "Hours until what a device reported about its requirements is too old.",
+            "minimum": 1
+          },
+          "change_expiry_days": {
+            "type": "integer",
+            "description": "Days until a change nobody approved expires.",
+            "minimum": 1
+          },
+          "people_admins_create_tokens": {
+            "type": "boolean",
+            "description": "Whether people administrators may create API tokens."
+          },
+          "lock_connection": {
+            "type": "boolean",
+            "description": "Whether people cannot turn off the VPN on their devices."
+          },
+          "lock_exempts_admins": {
+            "type": "boolean",
+            "description": "Whether administrators can."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-infrastructure",
+      "title": "Show Infrastructure",
+      "title[es]": "Ver la infraestructura",
+      "description": "Shows the state of the coordinators and relays of the organization. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "show-analytics",
+      "title": "Show Analytics",
+      "title[es]": "Ver la analítica",
+      "description": "Returns figures of the organization, such as dns.queries. A wrong dataset or dimension answers with the ones there are. For administrators of the organization.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "dataset": { "type": "string", "description": "Such as dns.queries." },
+          "range": {
+            "type": "string",
+            "description": "How far back; week when left out.",
+            "enum": ["day", "week", "month", "quarter"]
+          },
+          "group_by": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Dimensions, such as time; over time when left out."
+          }
+        },
+        "required": ["dataset"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-alerts",
+      "title": "List Analytics Alerts",
+      "title[es]": "Ver las alertas de analítica",
+      "description": "Lists the alerts on the figures of the organization. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "delete-alert",
+      "title": "Delete Analytics Alert",
+      "title[es]": "Eliminar una alerta de analítica",
+      "description": "Deletes an alert on the figures of the organization. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "alert": { "type": "string", "description": "Its name." } },
+        "required": ["alert"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-tokens",
+      "title": "List API Tokens",
+      "title[es]": "Ver los tokens de la API",
+      "description": "Lists the API tokens of the organization and when each one was last used, never their secrets. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "revoke-token",
+      "title": "Revoke API Token",
+      "title[es]": "Revocar un token de la API",
+      "description": "Stops an API token from working. It cannot be undone. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string", "description": "Its name." },
+          "reason": { "type": "string", "description": "Kept in the audit log." }
+        },
+        "required": ["token"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "list-webhooks",
+      "title": "List Webhooks",
+      "title[es]": "Ver los webhooks",
+      "description": "Lists the webhooks of the organization with the host each one calls and how it is going. For administrators of the organization.",
+      "effect": "read"
+    },
+    {
+      "id": "turn-on-webhook",
+      "title": "Turn On Webhook",
+      "title[es]": "Activar un webhook",
+      "description": "Sends events to a webhook again. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "webhook": { "type": "string", "description": "Its name." } },
+        "required": ["webhook"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "turn-off-webhook",
+      "title": "Turn Off Webhook",
+      "title[es]": "Desactivar un webhook",
+      "description": "Stops sending events to a webhook. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "webhook": { "type": "string", "description": "Its name." } },
+        "required": ["webhook"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "test-webhook",
+      "title": "Test Webhook",
+      "title[es]": "Probar un webhook",
+      "description": "Sends a test event to a webhook and returns what it answered. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "webhook": { "type": "string", "description": "Its name." } },
+        "required": ["webhook"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "delete-webhook",
+      "title": "Delete Webhook",
+      "title[es]": "Eliminar un webhook",
+      "description": "Deletes a webhook with its pending deliveries. It cannot be undone. For administrators of the organization.",
+      "effect": "destroy",
+      "input": {
+        "type": "object",
+        "properties": { "webhook": { "type": "string", "description": "Its name." } },
+        "required": ["webhook"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "show-directory",
+      "title": "Show Directory Sync",
+      "title[es]": "Ver la sincronización del directorio",
+      "description": "Shows the state of the directory that creates and removes the people of the organization. For administrators of the organization.",
+      "effect": "read"
+    }
+  ]
+}

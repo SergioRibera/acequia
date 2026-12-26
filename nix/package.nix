@@ -40,6 +40,8 @@ let
         ../build.rs
         ../istmo.toml
         ../src
+        # The actions the app offers, which its code embeds.
+        ../linux
         ../crates
         # Cargo reads the `[[test]]` targets the manifest declares (their
         # `required-features`) even when it builds no test.

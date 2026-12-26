@@ -66,6 +66,24 @@ impl std::fmt::Debug for IstmoPlatform {
     }
 }
 
+/// Copies a secret so that clipboard histories leave it out and it is cleared
+/// later; `false` when no clipboard can.
+#[cfg(target_os = "linux")]
+pub(crate) async fn copy_secret(runtime: &Arc<Runtime>, text: String) -> bool {
+    let item = CopyText::sensitive(text).clear_after(SECRET_CLEAR_AFTER);
+    match ClipboardClient::from_runtime(runtime) {
+        Ok(client) => client
+            .copy_text(item)
+            .await
+            .inspect_err(|e| log::warn!("clipboard unavailable: {e}"))
+            .is_ok(),
+        Err(e) => {
+            log::warn!("clipboard unavailable: {e}");
+            false
+        }
+    }
+}
+
 impl IstmoPlatform {
     /// Acquires every client from `runtime`; a missing plugin only
     /// disables its feature (and is logged).

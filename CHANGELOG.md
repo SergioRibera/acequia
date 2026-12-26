@@ -10,6 +10,16 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+
+- On Linux, other programs of the session (an AI assistant, KRunner) can ask
+  the app for almost everything it does, through the App Actions draft. The
+  person allows it first and is asked again before anything that lowers
+  their protection, reaches others or cannot be undone. No secret is handed
+  over ([docs/user/actions.md](docs/user/actions.md)).
+
 ## [0.1.6] - 2026-12-26
 
 ### Fixed

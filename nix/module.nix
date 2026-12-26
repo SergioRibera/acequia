@@ -28,7 +28,18 @@ let
       "Utility"
     ];
     mimeTypes = map (s: "x-scheme-handler/${s.scheme}") manifest.url_scheme;
+    # Other programs find its actions through this (src/actions.rs).
+    implements = [ "io.github.app_actions.Provider1" ];
   };
+  # What the app can do for other programs, and how D-Bus starts it for them.
+  actions = pkgs.runCommand "acequia-actions" { } ''
+    install -Dm644 ${../linux + "/${manifest.id}.json"} \
+      $out/share/app-actions/${manifest.id}.json
+    install -Dm644 ${../linux + "/${manifest.id}.service"} \
+      $out/share/dbus-1/services/${manifest.id}.service
+    substituteInPlace $out/share/dbus-1/services/${manifest.id}.service \
+      --replace-fail /opt/acequia/bin/acequia ${cfg.package}/bin/acequia
+  '';
 in
 {
   options.services.acequia = {
@@ -68,7 +79,15 @@ in
     # A fixed name, for the firewall.
     services.acequia.settings.tunnel.name = lib.mkDefault "acequia0";
 
-    environment.systemPackages = [ cfg.package ] ++ lib.optional hasApp desktopItem;
+    environment.systemPackages = [
+      cfg.package
+    ]
+    ++ lib.optionals hasApp [
+      desktopItem
+      actions
+    ];
+    environment.pathsToLink = lib.optional hasApp "/share/app-actions";
+    services.dbus.packages = lib.optional hasApp actions;
     environment.etc."acequia-service/config.toml".source =
       toml.generate "acequia-service.toml" cfg.settings;
 

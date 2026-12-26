@@ -67,7 +67,10 @@ what is missing for 1.0, with the state of each item;
   rotation (not the organization key), device keys replaced by themselves
   and, when owners ask for it, people signing in again.
 - **App:** the Penpot interface in English and Spanish for tray and phone,
-  over the service's IPC; `ACEQUIA_BACKEND=mock` in debug builds.
+  over the service's IPC; `ACEQUIA_BACKEND=mock` in debug builds. On Linux,
+  `src/actions` offers what the screens do to other programs, over App
+  Actions (`linux/*.json` lists the actions): a new one needs its entry
+  there, an effect and an example in `tests/actions.rs`.
 - **Platforms:** Linux and Android supported; macOS and Windows build but
   never ran (preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).

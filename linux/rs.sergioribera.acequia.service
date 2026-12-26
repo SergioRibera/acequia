@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=rs.sergioribera.acequia
+Exec=/opt/acequia/bin/acequia --background

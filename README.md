@@ -156,7 +156,7 @@ nix develop -c env ACEQUIA_BACKEND=mock just run
 
 | I want to... | |
 |---|---|
-| **Use it** | [Join a network](docs/user/join.md) · [Exit nodes](docs/user/exit-nodes.md) · [Several networks](docs/user/networks.md) · [When something does not work](docs/user/troubleshooting.md) |
+| **Use it** | [Join a network](docs/user/join.md) · [Exit nodes](docs/user/exit-nodes.md) · [From other programs](docs/user/actions.md) · [Several networks](docs/user/networks.md) · [When something does not work](docs/user/troubleshooting.md) |
 | **Administer a network** | [People, devices and rules](docs/user/admin.md) · [Sign-in providers](docs/ops/providers.md) · [Directory (SCIM)](docs/ops/scim.md) · [HTTP API](docs/api/README.md) |
 | **Run the server** | [Install](docs/ops/install.md) · [Containers](docs/ops/containers.md) · [Configuration](docs/ops/configuration.md) · [TLS proxy](docs/ops/tls-proxy.md) · [Postgres](docs/ops/postgres.md) · [Backup](docs/ops/backup.md) · [Upgrade](docs/ops/upgrade.md) · [Day to day](docs/ops/operations.md) · [Metrics](docs/ops/metrics.md) · [Key rotation](docs/ops/key-rotation.md) · [Test on real networks](docs/ops/field-test.md) |
 | **Check its security** | [Security policy](SECURITY.md) · [Threat model](docs/threat-model.md) · [Verify a download](docs/ops/verify-release.md) · [Privacy](PRIVACY.md) |

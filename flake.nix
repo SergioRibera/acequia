@@ -212,8 +212,15 @@
                     "Network"
                     "Utility"
                   ];
+                  # Other programs find its actions through this (src/actions.rs).
+                  extra.Implements = [ "io.github.app_actions.Provider1" ];
                 }
               ];
+              # What it can do for other programs, and how D-Bus starts it for them.
+              extraFiles = {
+                "/usr/share/app-actions/${manifest.id}.json" = ./linux + "/${manifest.id}.json";
+                "/usr/share/dbus-1/services/${manifest.id}.service" = ./linux + "/${manifest.id}.service";
+              };
               pathBinaries = products.commands products.client.steps;
               conflicts = [ products.node.pname ];
               # Windows ships a console `acequia.exe` (the command line, on

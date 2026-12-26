@@ -151,6 +151,7 @@ dependencies = [
  "acequia-ipc",
  "acequia-tunnel",
  "android_logger",
+ "app-actions",
  "async-io",
  "blake3",
  "bytes",
@@ -181,12 +182,14 @@ dependencies = [
  "log",
  "pollster",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "winit",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -221,7 +224,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -244,7 +247,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "zeroize",
 ]
 
@@ -264,7 +267,7 @@ dependencies = [
  "serde",
  "stats_alloc",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "webpki-root-certs",
@@ -296,7 +299,7 @@ dependencies = [
  "istmo-plugins",
  "postcard",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -309,7 +312,7 @@ dependencies = [
  "proptest",
  "rayon",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
 ]
 
@@ -338,7 +341,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -351,7 +354,7 @@ dependencies = [
  "acequia-core",
  "bytes",
  "divan",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "zudp",
@@ -387,7 +390,7 @@ dependencies = [
  "sha2 0.11.3",
  "stats_alloc",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -501,7 +504,7 @@ dependencies = [
  "ndk-sys",
  "num_enum",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -602,6 +605,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "app-actions"
+version = "0.1.0"
+source = "git+https://github.com/app-actions/app-actions?rev=cb8f31a9c76bbeae4ed5f39c455538495b196229#cb8f31a9c76bbeae4ed5f39c455538495b196229"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "xdg",
+ "zbus 6.9.0",
+]
+
+[[package]]
 name = "ar_archive_writer"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -629,7 +644,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -726,7 +741,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "serde",
- "zbus 6.6.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -933,7 +948,7 @@ dependencies = [
  "num-traits",
  "pastey 0.1.1",
  "rayon",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "v_frame",
  "y4m",
 ]
@@ -1340,7 +1355,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "smol_str 0.3.7",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1367,7 +1382,7 @@ dependencies = [
  "serde_with",
  "smol_str 0.3.7",
  "stacker",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-security",
 ]
 
@@ -1562,7 +1577,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2438,7 +2453,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2606,7 +2621,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3324,7 +3339,7 @@ dependencies = [
  "once_cell",
  "rand 0.10.5",
  "ring",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "url",
@@ -3753,7 +3768,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "istmo"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "istmo-android",
  "istmo-core",
@@ -3765,7 +3780,7 @@ dependencies = [
 [[package]]
 name = "istmo-android"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "android-activity",
  "flume 0.11.1",
@@ -3779,7 +3794,7 @@ dependencies = [
 [[package]]
 name = "istmo-autostart"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "ashpd",
  "flume 0.11.1",
@@ -3798,7 +3813,7 @@ dependencies = [
 [[package]]
 name = "istmo-barcode-scanner"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "istmo-build",
  "istmo-core",
@@ -3808,7 +3823,7 @@ dependencies = [
 [[package]]
 name = "istmo-build"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "embed-resource",
  "globset",
@@ -3826,7 +3841,7 @@ dependencies = [
 [[package]]
 name = "istmo-clipboard"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "arboard",
  "clipboard-win",
@@ -3842,7 +3857,7 @@ dependencies = [
 [[package]]
 name = "istmo-core"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "flume 0.11.1",
  "futures-core",
@@ -3857,7 +3872,7 @@ dependencies = [
 [[package]]
 name = "istmo-file-picker"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "istmo-build",
  "istmo-core",
@@ -3868,7 +3883,7 @@ dependencies = [
 [[package]]
 name = "istmo-ios"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "flume 0.11.1",
  "istmo-core",
@@ -3880,7 +3895,7 @@ dependencies = [
 [[package]]
 name = "istmo-macros"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3890,15 +3905,16 @@ dependencies = [
 [[package]]
 name = "istmo-menu"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 
 [[package]]
 name = "istmo-notifications"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
+ "futures-lite",
  "istmo-build",
  "istmo-core",
  "istmo-macros",
@@ -3921,13 +3937,13 @@ dependencies = [
  "windows-collections",
  "windows-core",
  "windows-registry",
- "zbus 5.19.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
 name = "istmo-opener"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "async-io",
  "flume 0.11.1",
@@ -3946,7 +3962,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "block2 0.6.2",
  "flume 0.11.1",
@@ -3968,7 +3984,7 @@ dependencies = [
 [[package]]
 name = "istmo-plugins-schema"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "istmo-build",
 ]
@@ -3976,7 +3992,7 @@ dependencies = [
 [[package]]
 name = "istmo-share"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "dispatch2",
  "flume 0.11.1",
@@ -3996,7 +4012,7 @@ dependencies = [
 [[package]]
 name = "istmo-tray"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4020,7 +4036,7 @@ dependencies = [
 [[package]]
 name = "istmo-vpn"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "async-io",
  "core-foundation 0.10.1",
@@ -4043,7 +4059,7 @@ dependencies = [
 [[package]]
 name = "istmo-web-auth"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "flume 0.11.1",
  "getrandom 0.3.4",
@@ -4060,7 +4076,7 @@ dependencies = [
 [[package]]
 name = "istmo-window"
 version = "0.1.1-alpha.14"
-source = "git+https://github.com/SergioRibera/istmo?rev=26dec81ee748310d8c3604dc4a23297c8c54aa21#26dec81ee748310d8c3604dc4a23297c8c54aa21"
+source = "git+https://github.com/SergioRibera/istmo?rev=e62a8f315d1e9b34069b4ef4c1c6053af41f4952#e62a8f315d1e9b34069b4ef4c1c6053af41f4952"
 dependencies = [
  "raw-window-handle",
 ]
@@ -4224,7 +4240,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -5470,7 +5486,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5983,8 +5999,8 @@ dependencies = [
  "quinn-udp 0.5.16",
  "rustc-hash",
  "rustls",
- "socket2 0.5.10",
- "thiserror 2.0.21",
+ "socket2 0.6.7",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -6007,7 +6023,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -6022,9 +6038,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.7",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6035,9 +6051,9 @@ checksum = "47091c86514c2e11452cb228dee77037334b99d92a23e4c69aa5982261f39247"
 dependencies = [
  "cfg_aliases",
  "libc",
- "socket2 0.5.10",
+ "socket2 0.6.7",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6198,7 +6214,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "simd_helpers",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -6517,7 +6533,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6575,7 +6591,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7016,7 +7032,7 @@ dependencies = [
  "log",
  "memmap2",
  "rustix 1.1.6",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wayland-backend",
  "wayland-client",
  "wayland-csd-frame",
@@ -7188,7 +7204,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -7228,7 +7244,7 @@ dependencies = [
  "sqlx-postgres",
  "sqlx-sqlite",
  "syn 2.0.119",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tokio",
  "url",
 ]
@@ -7255,7 +7271,7 @@ dependencies = [
  "sha1",
  "sha2 0.11.3",
  "sqlx-core",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
 ]
 
@@ -7289,7 +7305,7 @@ dependencies = [
  "smallvec",
  "sqlx-core",
  "stringprep",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
  "whoami",
 ]
@@ -7313,7 +7329,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sqlx-core",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
  "url",
 ]
@@ -7512,7 +7528,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7545,11 +7561,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -7565,9 +7581,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8574,7 +8590,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8586,7 +8602,7 @@ dependencies = [
  "pastey 0.2.3",
  "proc-macro2",
  "quote",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wincode-derive",
 ]
 
@@ -9056,7 +9072,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.6",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
@@ -9127,6 +9143,12 @@ name = "xcursor"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
+
+[[package]]
+name = "xdg"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
 
 [[package]]
 name = "xkbcommon-dl"
@@ -9225,9 +9247,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.6.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -9236,17 +9258,16 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.6",
  "serde",
  "serde_repr",
- "socket2 0.6.7",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow 1.0.5",
- "zbus_macros 6.6.0",
+ "zbus_macros 6.9.0",
  "zbus_utils",
  "zcheapstr",
+ "zocket",
  "zruntime",
 ]
 
@@ -9291,9 +9312,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.6.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",

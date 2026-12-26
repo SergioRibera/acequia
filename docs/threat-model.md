@@ -160,6 +160,16 @@ says.
   `CAP_NET_BIND_SERVICE` under systemd sandboxing. (Rejected path
   "The coordinator service runs with the least identity each OS allows".)
 
+- On Linux the app serves its actions to other programs on the session bus
+  (`src/actions`, docs/user/actions.md), and only to whoever owns the name of
+  the App Actions broker, which asks the person. This is no boundary against
+  a program that already runs as the person outside a sandbox: it can use the
+  service's IPC as they do, or take the broker's name first. It keeps out
+  sandboxed programs, and puts a dialog between an AI agent and what it was
+  talked into. References to changes, requests and invitations carry the
+  process that listed them, and deciding on one takes the text the person is
+  shown, so a decision cannot be about something else.
+
 ### Coordinator surfaces
 
 - Unauthenticated sessions have budgets per replica and per source;

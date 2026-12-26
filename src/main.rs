@@ -3,7 +3,8 @@
 //! - Linux, macOS and other desktops: one binary for both. With a command
 //!   or a flag (`acequia status`, `acequia --help`) it runs the command
 //!   line (`cli`); without arguments, or with a link to open
-//!   (`acequia acequia://join?…`), it opens the app (`gui`). A build
+//!   (`acequia acequia://join?…`), it opens the app (`gui`); with
+//!   `--background`, as D-Bus starts it, without its window. A build
 //!   without `gui` runs the command line only (no arguments prints the
 //!   help); a build without `cli` only opens the app.
 //! - Windows: a console program, so it is the command line whenever `cli`
@@ -35,7 +36,9 @@ fn main() -> std::process::ExitCode {
     #[cfg(all(feature = "gui", feature = "cli", not(windows)))]
     {
         let first = std::env::args_os().nth(1);
-        if first.is_some_and(|first| acequia::cli::is_command_line(&first)) {
+        if first.is_some_and(|first| {
+            first != acequia::desktop::BACKGROUND && acequia::cli::is_command_line(&first)
+        }) {
             acequia::cli::main()
         } else {
             acequia::desktop::main()

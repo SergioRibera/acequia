@@ -25,6 +25,8 @@
 ))]
 pub mod cli;
 
+#[cfg(all(feature = "gui", target_os = "linux"))]
+pub mod actions;
 #[cfg(feature = "gui")]
 pub mod app;
 #[cfg(feature = "gui")]
