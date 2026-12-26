@@ -69,8 +69,8 @@ targets:
           - "$(inherited)"
           - "-lacequia"
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
-        MARKETING_VERSION: "0.1.5"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.1.6"
+        CURRENT_PROJECT_VERSION: "7"
         ISTMO_DISPLAY_NAME: "Acequia"
         PRODUCT_BUNDLE_IDENTIFIER: "rs.sergioribera.acequia"
         IPHONEOS_DEPLOYMENT_TARGET: "14.0"
@@ -118,8 +118,8 @@ targets:
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-lacequia_ios_tunnel"
-        MARKETING_VERSION: "0.1.5"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "0.1.6"
+        CURRENT_PROJECT_VERSION: "7"
         PRODUCT_BUNDLE_IDENTIFIER: "rs.sergioribera.acequia.tunnel"
         IPHONEOS_DEPLOYMENT_TARGET: "14.0"
     preBuildScripts:

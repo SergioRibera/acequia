@@ -10,6 +10,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-26
+
 ### Fixed
 
 - A click on the tray icon opens the window again: since 0.1.3 it opened the
