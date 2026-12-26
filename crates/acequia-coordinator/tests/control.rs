@@ -1764,17 +1764,27 @@ async fn a_dying_replica_is_forgotten(h: Harness) {
     );
 
     // Its registration expires once its heartbeats stop; replica a keeps
-    // its own alive.
+    // its own alive, from its next heartbeat on: a slow disk delays it.
     h.clock.advance(60);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let probe = acequia_core::control::ReplicaId([0; 16]);
     let addr_elsewhere = SocketAddr::from(([127, 0, 0, 1], 9));
-    let live = h
-        .admin
-        .heartbeat_replica(probe, addr_elsewhere, None, Duration::from_secs(30))
-        .await
-        .unwrap();
-    assert_eq!(live.len(), 1, "{live:?}");
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let live = h
+            .admin
+            .heartbeat_replica(probe, addr_elsewhere, None, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert!(live.len() <= 1, "{live:?}");
+        if live.len() == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replica a never renewed its registration"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     h.admin.forget_replica(probe).await.unwrap();
 
     // The server comes back through replica a.
