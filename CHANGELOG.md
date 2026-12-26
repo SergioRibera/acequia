@@ -30,6 +30,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 - The firewall of NixOS, and others that jump to chains of their own, is
   recognized.
 - "Check now" compares the version of acequia with the one asked for.
+- The first packet towards a device that had connected first is no longer
+  lost when it arrives before the rule that admits it.
 - openSUSE, Void and image-based systems (Silverblue, Kinoite) tell their
   updates and disk encryption.
 - The rule editor no longer shows made-up counts of devices that meet the

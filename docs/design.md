@@ -114,6 +114,10 @@ opens something towards A asks for an introduction of its own. A node asks
 again when the peer may have forgotten it: the coordinator reported it gone,
 back or elsewhere, or the pair was idle for 20 minutes.
 
+Both ends hear of the introduction at once, so B's packet can reach A before
+A has applied the rules. A keeps a refused packet that opens a flow for up to
+a second and checks it again when its rules change.
+
 Cost: one control round trip on the first packet of a new pair, which hole
 punching pays anyway. Nothing about inbound peers is in any netmap or in the
 coordinator's view cache.

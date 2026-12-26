@@ -29,7 +29,8 @@
 //! until the coordinator has introduced it, and a lazy node's packets to an
 //! unknown address of its organization wait for the lookup ([`gate`]); the
 //! daemon's answers release them ([`Engine::connected`],
-//! [`Engine::looked_up`]).
+//! [`Engine::looked_up`]). On the other side, a packet that got here before
+//! the rule that came with its introduction waits for it ([`early`]).
 //!
 //! [`Engine::ping`] sends an `ICMPv6` echo from the node to a peer through the
 //! same path as the device's packets (gate, connection tracking, data
@@ -40,6 +41,7 @@
 //! [`LocalDns`](crate::dns::LocalDns) instead of going to a peer.
 
 mod accounting;
+mod early;
 mod gate;
 mod probe;
 mod queue;
@@ -48,14 +50,16 @@ use std::collections::HashSet;
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, Ipv6Addr};
 use std::ops::Range;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use acequia_core::{AliasTable, DeviceId, Netmap, OrgPrefix, OutboundMode};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 pub use self::accounting::{Collecting, Drained};
+use self::early::{Early, EarlyPacket};
 use self::gate::{Decision, Gate, Released};
 pub use self::gate::{GateConfig, LARGE_FRAME, PeerRequest};
 use self::probe::Probes;
@@ -184,6 +188,9 @@ pub struct Engine {
     state: RwLock<Arc<NodeState>>,
     conntrack: Mutex<Conntrack>,
     gate: Option<Mutex<Gate>>,
+    early: Mutex<Early>,
+    /// The rules changed while packets waited in `early`.
+    recheck: Notify,
     exit: RwLock<Arc<ExitMode>>,
     exit_flows: Mutex<ExitFlows>,
     local_dns: RwLock<Option<mpsc::Sender<LocalQuery>>>,
@@ -251,6 +258,8 @@ impl Engine {
             state: RwLock::new(Arc::new(NodeState::new(netmap, aliases))),
             conntrack: Mutex::new(Conntrack::new(conntrack)),
             gate: None,
+            early: Mutex::default(),
+            recheck: Notify::new(),
             exit: RwLock::default(),
             exit_flows: Mutex::new(ExitFlows::new(EXIT_FLOWS_TOTAL, FlowTimeouts::default())),
             local_dns: RwLock::new(None),
@@ -326,6 +335,9 @@ impl Engine {
         self.exit_flows()
             .retain_users(|user| next.exit_users.contains(&user));
         *self.state.write().unwrap_or_else(PoisonError::into_inner) = next;
+        if !self.early().is_empty() {
+            self.recheck.notify_one();
+        }
     }
 
     /// Where traffic outside the mesh goes from now on.
@@ -408,13 +420,17 @@ impl Engine {
 
     /// Releases the packets that waited too long: those for a peer whose
     /// connect is unanswered are sent, those for an address nobody was
-    /// found at are dropped. Call it about once a second.
+    /// found at are dropped, and so are those no rule admitted. Call it
+    /// about once a second.
     ///
     /// # Errors
     ///
     /// [`EngineError::DataPlane`] when sending failed as a whole.
     pub async fn sweep<P: PacketIo>(&self, io: &P) -> Result<(), EngineError> {
-        let released = self.gate().map(|mut gate| gate.sweep(Instant::now()));
+        let now = Instant::now();
+        let refused = self.early().take_expired(now);
+        self.count_early(&refused, accounting::Admitted::Dropped);
+        let released = self.gate().map(|mut gate| gate.sweep(now));
         self.release(io, released).await
     }
 
@@ -511,6 +527,10 @@ impl Engine {
         self.conntrack
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn early(&self) -> MutexGuard<'_, Early> {
+        self.early.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn gate(&self) -> Option<MutexGuard<'_, Gate>> {
@@ -686,6 +706,7 @@ impl Engine {
         let mut flows = exit.serve.as_ref().map(|_| self.exit_flows());
         // Packets of one peer arrive together: record it once per run.
         let mut last_touched = None;
+        let mut held = false;
         let collecting = self.collect.get();
         let collects = collecting.traffic || collecting.policy;
         let mut seen: Vec<accounting::Inbound> = Vec::new();
@@ -724,6 +745,13 @@ impl Engine {
                     {
                         how = Some(accounting::Admitted::Rule);
                         true
+                    } else if gate.is_some()
+                        && accounting::opens_flow(&header, packet)
+                        && self.early().hold(peer, transport, packet, now)
+                    {
+                        // Counted once it gets in or its time is over.
+                        held = true;
+                        return false;
                     } else {
                         how = Some(accounting::Admitted::Dropped);
                         false
@@ -802,7 +830,64 @@ impl Engine {
             admitted
         });
         drop(conntrack);
+        if held && !Arc::ptr_eq(&state, &self.snapshot()) {
+            // The rules changed after this batch was checked.
+            self.recheck.notify_one();
+        }
         if !seen.is_empty() {
+            self.accounting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inbound(collecting, &seen);
+        }
+    }
+
+    /// Puts in `batch` the early packets the rules admit now.
+    fn admit_early(&self, batch: &mut PeerBatch, now: Instant) {
+        let state = self.snapshot();
+        let admitted = self
+            .early()
+            .take_admitted(now, |peer, transport| state.filter.admits(peer, transport));
+        for early in &admitted {
+            if batch.push(early.peer, &early.packet).is_err() {
+                bump(&self.counters.filtered);
+            }
+            if let Some(mut gate) = self.gate() {
+                gate.touch(early.peer, now);
+            }
+        }
+        self.count_early(&admitted, accounting::Admitted::Rule);
+    }
+
+    /// Counts early packets once it is known what became of them.
+    fn count_early(&self, packets: &[EarlyPacket], how: accounting::Admitted) {
+        if packets.is_empty() {
+            return;
+        }
+        let collecting = self.collect.get();
+        if how == accounting::Admitted::Dropped {
+            self.counters
+                .filtered
+                .fetch_add(packets.len() as u64, Ordering::Relaxed);
+        } else if collecting.traffic {
+            for early in packets {
+                if let Ok(header) = IpHeader::parse(&early.packet) {
+                    let class = accounting::protocol_class(&header);
+                    self.volumes
+                        .add(SCOPE_MESH, class, true, early.packet.len());
+                }
+            }
+        }
+        if collecting.traffic || collecting.policy {
+            let seen: Vec<accounting::Inbound> = packets
+                .iter()
+                .map(|early| accounting::Inbound {
+                    peer: early.peer,
+                    transport: early.transport,
+                    admitted: how,
+                    opens: true,
+                })
+                .collect();
             self.accounting
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -870,31 +955,51 @@ impl Engine {
         let mut coalescer = Coalescer::new(tun.coalesce());
         loop {
             batch.clear();
-            match io.recv_many(&mut batch).await {
+            let received = {
+                // Kept across rechecks: dropping it could lose packets.
+                let mut receiving = pin!(io.recv_many(&mut batch));
+                loop {
+                    tokio::select! {
+                        received = &mut receiving => break received,
+                        () = self.recheck.notified() => {
+                            let mut early = BatchSize::small().batch();
+                            self.admit_early(&mut early, Instant::now());
+                            self.deliver(tun, &mut coalescer, &early).await;
+                        }
+                    }
+                }
+            };
+            match received {
                 Ok(()) => {}
                 Err(PacketIoError::Closed) => return Ok(()),
                 Err(error) => return Err(EngineError::DataPlane(error)),
             }
             self.admit_inbound(&mut batch, Instant::now());
-            self.counters
-                .received
-                .fetch_add(batch.len() as u64, Ordering::Relaxed);
-            self.counters
-                .received_bytes
-                .fetch_add(batch.bytes() as u64, Ordering::Relaxed);
-            match self.frames {
-                FrameFormat::VirtioNet => {
-                    coalescer.plan(&batch);
-                    for frame in 0..coalescer.frames() {
-                        let mut slices = [IoSlice::new(&[]); MAX_IOV];
-                        let used = coalescer.io_slices(&batch, frame, &mut slices);
-                        self.write(tun, &slices[..used]).await;
-                    }
+            self.deliver(tun, &mut coalescer, &batch).await;
+        }
+    }
+
+    /// Writes admitted packets to the device, coalesced when it takes
+    /// super-packets.
+    async fn deliver<W: QueueWriter>(&self, tun: &W, coalescer: &mut Coalescer, batch: &PeerBatch) {
+        self.counters
+            .received
+            .fetch_add(batch.len() as u64, Ordering::Relaxed);
+        self.counters
+            .received_bytes
+            .fetch_add(batch.bytes() as u64, Ordering::Relaxed);
+        match self.frames {
+            FrameFormat::VirtioNet => {
+                coalescer.plan(batch);
+                for frame in 0..coalescer.frames() {
+                    let mut slices = [IoSlice::new(&[]); MAX_IOV];
+                    let used = coalescer.io_slices(batch, frame, &mut slices);
+                    self.write(tun, &slices[..used]).await;
                 }
-                FrameFormat::Ip => {
-                    for (_, packet) in batch.iter() {
-                        self.write(tun, &[IoSlice::new(packet)]).await;
-                    }
+            }
+            FrameFormat::Ip => {
+                for (_, packet) in batch.iter() {
+                    self.write(tun, &[IoSlice::new(packet)]).await;
                 }
             }
         }

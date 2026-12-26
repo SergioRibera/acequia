@@ -17,7 +17,7 @@ topic you are about to change.
 | [coordinator.md](coordinator.md) | Storage, revisions, keys, replicas, metrics, backups, key rotation and Postgres. | 21 |
 | [admin-api.md](admin-api.md) | Admin API, approvals, notices, hardening, API tokens and webhooks. | 20 |
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
-| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 29 |
+| [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 30 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 16 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 15 |
@@ -203,6 +203,7 @@ In each table, oldest first.
 | 2026-12-24 | [An introduction goes one way; the peer that connected in still asks for its own](data-plane.md#12-24-an-introduction-goes-one-way) |
 | 2026-12-24 | [A node can be told its public address](data-plane.md#12-24-a-node-can-be-told-its-public-address) |
 | 2026-12-24 | [The data plane is on IPv4 and IPv6 at once](data-plane.md#12-24-the-data-plane-is-on-both-families) |
+| 2026-12-25 | [A packet ahead of its rule waits for it](data-plane.md#12-25-a-packet-ahead-of-its-rule-waits) |
 
 ### Exit nodes
 

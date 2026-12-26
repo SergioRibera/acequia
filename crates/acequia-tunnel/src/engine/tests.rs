@@ -394,3 +394,67 @@ async fn the_gate_holds_packets_until_the_pair_is_connected_or_found() {
     let touched = engine.take_touched();
     assert!(touched.contains(&b_id) && touched.contains(&c_id));
 }
+
+#[tokio::test]
+async fn a_packet_ahead_of_its_rule_gets_in_when_the_rule_comes() {
+    let fx = NetmapFixture::default();
+    let (a_id, b_id) = (fx.device(0), fx.device(1));
+    let closed = fx.netmap(a_id, &[1]);
+    let mut aliases = AliasTable::default();
+    aliases.sync_netmap(&closed, Instant::now());
+    let (requests, _asked) = mpsc::channel(8);
+    let engine = Engine::new(
+        &closed,
+        &aliases,
+        FrameFormat::Ip,
+        ConntrackConfig::default(),
+    )
+    .with_gate(GateConfig::default(), requests);
+    let a = Node {
+        engine: Arc::new(engine),
+        tun: Arc::new(FakeTun::new(FrameFormat::Ip)),
+        aliases,
+    };
+    let hub = LoopbackHub::default();
+    let tasks = spawn(&a, &hub, a_id);
+    let from_b = hub.attach(b_id);
+    let (a6, b6) = (
+        OrgPrefix::device_address(a_id),
+        OrgPrefix::device_address(b_id),
+    );
+    // One batch: once one waits, so does the other.
+    let mut batch = PeerBatch::default();
+    for (port, payload) in [(53, b"early"), (54, b"never")] {
+        let packet = ipv6(b6, a6, proto::UDP, &udp(9, port, payload));
+        batch.push(a_id, &packet).unwrap();
+    }
+    from_b.send_many(&batch).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.engine.early().is_empty() {
+        assert!(Instant::now() < deadline, "nothing waits");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(a.tun.written.lock().unwrap().is_empty());
+
+    let mut open = closed.clone();
+    open.rules.insert(InboundRule {
+        from: Subject::Device(b_id),
+        protocol: Protocol::Udp,
+        ports: PortRange::single(53),
+    });
+    a.engine.update(&open, &a.aliases);
+    let written = a.tun.wait_written(1).await;
+    assert!(written[0].ends_with(b"early"));
+    assert_eq!(a.engine.stats().received, 1);
+
+    // What no rule admits counts as refused once its time is over.
+    assert_eq!(a.engine.stats().filtered, 0);
+    tokio::time::sleep(Duration::from_millis(1_050)).await;
+    a.engine.sweep(&from_b).await.unwrap();
+    assert_eq!(a.engine.stats().filtered, 1);
+    assert!(a.engine.early().is_empty());
+    assert_eq!(a.tun.written.lock().unwrap().len(), 1);
+    for task in tasks {
+        task.abort();
+    }
+}
