@@ -16,6 +16,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
   menu, which no longer had an entry for it.
 - On Wayland, a second click on the icon and Escape close the window; they
   did nothing there.
+- Installed with Nix, notifications and the tray icon say `acequia` instead of
+  `.acequia-wrapped`.
 
 ## [0.1.5] - 2026-12-25
 
