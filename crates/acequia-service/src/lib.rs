@@ -34,6 +34,7 @@ pub mod ipc;
 pub mod netconf;
 pub mod posture;
 pub mod state;
+mod unit;
 mod update;
 
 // The tunnel core, under the paths this crate has always exposed.

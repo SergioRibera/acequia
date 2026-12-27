@@ -62,6 +62,7 @@ pub fn answer_wait(request: &Request) -> Duration {
         | Request::SetOperator { .. } => Duration::ZERO,
         Request::Up
         | Request::Down
+        | Request::StopService
         | Request::Login(_)
         | Request::Logout
         | Request::SetPreferences(_)

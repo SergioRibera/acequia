@@ -154,6 +154,11 @@ says.
   administrators and the operator; bounded sizes and connections.
   (2026-12-14 "Daemon IPC is open to every local user"; 2026-12-15
   "Service IPC"; 2026-12-16 "Any local user joins a device nobody holds".)
+- Quitting the app stops the service on Linux, under the same rule as
+  disconnecting: administrators and the operator, and only administrators
+  while the organization keeps the connection on. A polkit rule lets whoever
+  is in the active local session start that unit without a password, and only
+  start it. (2026-12-26 "Quitting the app stops the client service".)
 - Invite codes on the command line can be read from standard input
   instead of argv.
 - The coordinator runs with a dynamic user and only `CAP_NET_ADMIN` and

@@ -649,6 +649,7 @@ impl<D: DataPlane, H: TunnelHost> Driver<D, H> {
             | Request::Admin(_)
             | Request::Posture
             | Request::DeviceChecks
+            | Request::StopService
             | Request::ExitNodes
             // The node resolves the link and sends the login it amounts to.
             | Request::InspectInvite(_)

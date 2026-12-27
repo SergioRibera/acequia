@@ -238,6 +238,7 @@ impl IpcHandler {
             }
             Request::Up => self.change(Change::Up),
             Request::Down => self.change(Change::Down),
+            Request::StopService => crate::unit::stop().map(|()| Reply::Done),
             Request::Login(login) => {
                 self.change(Change::Login(login, caller.clone(), None, Vec::new()))
             }

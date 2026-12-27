@@ -1217,6 +1217,7 @@ async fn a_locked_connection_is_turned_off_by_administrators_only() {
     let join_and_switch = login_request();
     for (request, action) in [
         (Request::Down, LockedAction::Disconnect),
+        (Request::StopService, LockedAction::Disconnect),
         (Request::Logout, LockedAction::Logout),
         (remove(active), LockedAction::RemoveNetwork),
         (switch(other, true), LockedAction::SwitchNetwork),

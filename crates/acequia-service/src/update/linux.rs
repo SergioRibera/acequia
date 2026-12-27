@@ -16,6 +16,7 @@ use acequia_tunnel::update::{InstallError, InstallMethod};
 use tokio::process::Command;
 
 use super::{foreign, run, succeeded};
+use crate::unit::SERVICE_UNIT;
 
 /// Where programs are looked for; never `PATH`.
 const PROGRAM_DIRS: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
@@ -24,8 +25,6 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The transient unit's name; `journalctl -u acequia-update` shows what the
 /// package manager wrote.
 const UNIT: &str = "acequia-update";
-/// The service's own unit.
-const SERVICE_UNIT: &str = "acequia-service.service";
 
 /// The products, by package name; each lives in `/opt/<name>`.
 const PRODUCTS: [(&str, Product); 2] = [

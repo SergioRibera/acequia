@@ -220,6 +220,10 @@ pub enum Request {
     /// or not ([`Reply::DeviceChecks`]). The coordinator is told only of
     /// those its rules ask for, as always, and at once.
     DeviceChecks,
+    /// Stop the service itself, as when the person quits the app: it comes
+    /// back when the app opens or the computer starts, connected if it was.
+    /// Refused where the app could not start it again.
+    StopService,
 }
 
 impl Request {
@@ -250,6 +254,7 @@ impl Request {
             | Self::Enroll(_) => Access::Register,
             Self::Up
             | Self::Down
+            | Self::StopService
             | Self::Logout
             | Self::SetPreferences(_)
             | Self::SetLocalNetwork { .. }
@@ -282,7 +287,7 @@ impl Request {
     #[must_use]
     pub fn locked_action(&self, active: Option<OrgId>) -> Option<LockedAction> {
         match self {
-            Self::Down => Some(LockedAction::Disconnect),
+            Self::Down | Self::StopService => Some(LockedAction::Disconnect),
             Self::Logout => Some(LockedAction::Logout),
             Self::RemoveNetwork { id, .. } if Some(*id) == active => {
                 Some(LockedAction::RemoveNetwork)
@@ -356,6 +361,7 @@ impl Request {
             Self::DnsRules => "dns-rules",
             Self::DnsFilterLock => "dns-filter-lock",
             Self::DeviceChecks => "device-checks",
+            Self::StopService => "stop-service",
         }
     }
 }
@@ -1104,7 +1110,7 @@ pub enum IpcError {
 /// What a connection lock refuses ([`IpcError::Locked`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum LockedAction {
-    /// `down`.
+    /// `down`, or stopping the service.
     #[error("disconnecting")]
     Disconnect,
     /// `logout`.

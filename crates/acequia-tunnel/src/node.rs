@@ -722,6 +722,9 @@ impl TunnelNode {
                 }
                 Ok(Reply::Updates(Box::new(self.shared.updates())))
             }
+            Request::StopService => Err(IpcError::Invalid(
+                "a phone's system runs the tunnel".to_owned(),
+            )),
             Request::InstallUpdate { .. } => Err(IpcError::Invalid(
                 "a phone's system installs updates of its apps".to_owned(),
             )),
