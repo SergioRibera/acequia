@@ -102,11 +102,12 @@ pub const MAX_PEERS_PAGE: u32 = 256;
 pub const MAX_LOG_LINES: u16 = 500;
 
 /// Connections one local user may hold at once, subscriptions included.
-/// The desktop app alone keeps three subscriptions open (the window's
-/// state, the coordinator's notices, the tray) and reads the status with
-/// five requests at once; with fewer, its requests and resubscriptions
-/// are turned away as busy while the window waits for them.
-pub const MAX_CLIENTS_PER_USER: usize = 12;
+/// The desktop app alone keeps five subscriptions open (the tray, and the
+/// state and the coordinator's notices once for the window and once for
+/// when there is none), reads the status with five requests at once, and an
+/// action of another program makes up to six; with fewer, its requests and
+/// resubscriptions are turned away as busy while the window waits for them.
+pub const MAX_CLIENTS_PER_USER: usize = 16;
 
 /// Event subscriptions the service keeps at once.
 pub const MAX_SUBSCRIBERS: usize = 32;
