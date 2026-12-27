@@ -87,3 +87,20 @@ fn a_locked_connection_keeps_the_app_running_without_a_window() {
         [(true, true), (false, true)]
     );
 }
+
+#[test]
+fn a_lock_is_applied_again_after_the_interface_was_there() {
+    let platform = Rc::new(Recorder::default());
+    let backend = MockBackend::new(MockConfig::default());
+    let mut unattended = Unattended::new(PlatformHandle(platform.clone()), SettingsFile::default());
+    backend.with_world(|world| world.lock_connection(true));
+    let locked = run(backend.status()).unwrap();
+    run(unattended.handle(BackendEvent::Status(locked.clone())));
+    // The interface released it and closed, and it is locked again.
+    unattended.yielded();
+    run(unattended.handle(BackendEvent::Status(locked)));
+    assert_eq!(
+        platform.kept.borrow().as_slice(),
+        [(true, true), (true, true)]
+    );
+}

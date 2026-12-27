@@ -20,9 +20,9 @@ topic you are about to change.
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 30 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 17 |
-| [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 16 |
+| [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 17 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 29 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 30 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 9 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -261,6 +261,7 @@ In each table, oldest first.
 | 2026-12-23 | [Signing in again never lifts the kill switch by itself](client-service.md#12-23-signing-in-again-with-a-blocked-exit-node) |
 | 2026-12-25 | [The computer's protection comes from istmo, and the device shows it to its person](client-service.md#12-25-device-requirements-on-every-computer) |
 | 2026-12-26 | [Quitting the app stops the client service (Linux)](client-service.md#12-26-quit-stops-the-service) |
+| 2026-12-27 | [Sixteen service connections per local user, and opening the app starts a service that failed or is still stopping](client-service.md#12-27-sixteen-connections) |
 
 ### Android and iOS
 
@@ -312,6 +313,7 @@ In each table, oldest first.
 | 2026-12-26 | [The tray icon asks for the click, and hiding the popover closes it on Wayland](app.md#12-26-popover-closes-on-wayland) |
 | 2026-12-26 | [On Linux, other programs can ask the app for what its screens do, over App Actions](app.md#12-26-actions-for-other-programs) |
 | 2026-12-26 | [The desktop app starts without a window, and what the interface did for the person goes on without one](app.md#12-26-silent-start) |
+| 2026-12-27 | [The window opens when nothing shows the tray icon, and an invitation asked for by another program needs approval unless it says otherwise](app.md#12-27-window-without-a-tray-host) |
 
 ### Organization analytics
 

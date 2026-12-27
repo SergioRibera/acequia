@@ -10,8 +10,6 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
-## [Unreleased]
-
 ### Added
 
 - On Linux, other programs of the session (an AI assistant, KRunner) can ask
@@ -25,7 +23,8 @@ Each GitHub release carries its own notes, generated from the `feat`,
 ### Changed
 
 - The app starts silently, in the tray. A click on the icon, or opening the
-  app again, shows its window. Without a tray the window opens as before.
+  app again, shows its window. Where nothing shows tray
+  icons, the window opens as before.
 - On Linux, "Quit acequia" also stops the client service, so the connection
   and the DNS filter end with it. Opening the app or starting the computer
   brings it back as it was. While the organization keeps the connection on,

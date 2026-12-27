@@ -22,7 +22,7 @@ use futures_util::StreamExt;
 use istmo::plugins::{DocumentsPublisher, Startup};
 use istmo::{Envelope, Frame, IstmoError, Runtime, RuntimeConfig, RuntimeInit};
 use istmo_opener::{ActivationSource, ActivationToken, DesktopOpener, OpenerHost};
-use istmo_tray::{Icon, Menu, PrimaryAction, Tray};
+use istmo_tray::{HostState, Icon, Menu, PrimaryAction, Tray};
 
 use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
@@ -185,7 +185,8 @@ pub fn start() -> Result<Option<Desktop>, IstmoError> {
 #[cfg(target_os = "linux")]
 fn notifications(runtime: &Arc<Runtime>) -> istmo_notifications::DesktopNotifications {
     let options = istmo_notifications::desktop::linux::LinuxOptions::new()
-        .with_app_id(env!("ISTMO_APP_BUNDLE_ID"));
+        .with_app_id(env!("ISTMO_APP_BUNDLE_ID"))
+        .with_app_name("acequia");
     let runtime = Arc::clone(runtime);
     let start = move || (App::backend(), Rc::new(ActionDesk(runtime)) as Rc<_>);
     let options = match crate::actions::offer(start) {
@@ -596,6 +597,27 @@ fn quit(client: &Client) -> PopoverCommand {
     PopoverCommand::Quit
 }
 
+/// How long the desktop has to bring up what shows tray icons: at login the
+/// app may start before the panel.
+const TRAY_HOST_WAIT: Duration = Duration::from_secs(3);
+
+/// Opens the window when nothing shows the tray icon (GNOME without its
+/// extension), since there is no other way in.
+fn show_without_tray_host(popover: UnboundedSender<PopoverCommand>) {
+    let spawned = std::thread::Builder::new()
+        .name("acequia-tray-host".into())
+        .spawn(move || {
+            std::thread::sleep(TRAY_HOST_WAIT);
+            if istmo_tray::capabilities().host == HostState::Missing {
+                log::info!("nothing shows tray icons; opening the window");
+                let _ = popover.unbounded_send(PopoverCommand::Show);
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("cannot look for a tray: {error}");
+    }
+}
+
 /// Builds the tray menu again, in the language the interface now shows.
 fn rebuild_menu(handle: istmo_tray::TrayHandle<TrayAction>) {
     let lang = acequia_i18n::language();
@@ -878,12 +900,16 @@ pub fn run(app: &App) {
     platform.on_dismiss(move || {
         let _ = hide.unbounded_send(PopoverCommand::Dismiss);
     });
+    let without_host = popover_tx.clone();
     let tray = tray(popover_tx, link_tx);
+    if tray.is_some() && !std::env::args_os().any(|argument| argument == BACKGROUND) {
+        show_without_tray_host(without_host);
+    }
     if let Some(tray) = &tray {
         let handle = tray.handle();
         platform.on_language(move |_| rebuild_menu(handle.clone()));
     }
-    // Without a tray host the popover is the only way in: show it. Debug
+    // Without a tray the popover is the only way in: show it. Debug
     // builds also open it with `ACEQUIA_POPOVER=open`.
     let open =
         cfg!(debug_assertions) && std::env::var("ACEQUIA_POPOVER").is_ok_and(|v| v == "open");
@@ -946,6 +972,8 @@ pub fn run(app: &App) {
                 let open = proxy.post_callback(|ctx| popover_open(ctx)).await;
                 if open == Ok(false) {
                     unattended.handle(event).await;
+                } else {
+                    unattended.yielded();
                 }
             }
         })

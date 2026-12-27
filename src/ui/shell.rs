@@ -758,6 +758,12 @@ impl Unattended {
         }
     }
 
+    /// The interface handled an event: it may have applied another lock,
+    /// so the next one here is applied whatever it says.
+    pub const fn yielded(&mut self) {
+        self.locked = None;
+    }
+
     /// Follows the organization's lock and tells the person what they have
     /// to know.
     #[expect(
