@@ -1271,6 +1271,11 @@ pub(super) fn rule(admin: &Admin, id: app::RuleId) -> Pending<Rule> {
     })
 }
 
+/// The exit node a hit is about, without the words around its name.
+fn exit_name(hit: &str) -> &str {
+    hit.strip_prefix(core::INTERNET_HIT_PREFIX).unwrap_or(hit)
+}
+
 pub(super) fn directory_search(
     admin: &Admin,
     query: String,
@@ -1316,8 +1321,8 @@ pub(super) fn directory_search(
                     Target::Group { name, .. }
                     | Target::User { name, .. }
                     | Target::Device { name, .. }
-                    | Target::Internet { name, .. }
                     | Target::Shared { name, .. } => name.clone_from(&hit.name),
+                    Target::Internet { name, .. } => exit_name(&hit.name).clone_into(name),
                     Target::Org { .. } | Target::OwnDevices | Target::Missing { .. } => {}
                 }
                 let found = SearchHit { target, detail };
@@ -2490,6 +2495,13 @@ mod tests {
             .iter()
             .find(|found| found.check == check)
             .expect("every check is listed")
+    }
+
+    #[test]
+    fn an_exit_node_goes_by_its_own_name() {
+        let hit = format!("{}exit-fra", core::INTERNET_HIT_PREFIX);
+        assert_eq!(exit_name(&hit), "exit-fra");
+        assert_eq!(exit_name("exit-fra"), "exit-fra");
     }
 
     #[test]

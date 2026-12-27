@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use acequia_core::control::admin::{
     self as wire, AdminError, AdminReply, DeviceView, DnsGroupView, DnsList, DnsProfileSpec,
-    DnsProfileView, ExitNodeView, ExitState, Field, GroupView, INVITE_GROUPS_MAX, InviteTargetSpec,
-    InviteView, ListState, OrgSettings, PAGE_MAX, PROFILE_LISTS_MAX, PendingDeviceView,
-    PostureView, QUERY_MAX, RoleMember, RuleFilter, RuleSummary, RuleView, SEARCH_MAX, SearchHit,
-    SearchScope, SelfTarget, ShareView, UserView, VersionView,
+    DnsProfileView, ExitNodeView, ExitState, Field, GroupView, INTERNET_HIT_PREFIX,
+    INVITE_GROUPS_MAX, InviteTargetSpec, InviteView, ListState, OrgSettings, PAGE_MAX,
+    PROFILE_LISTS_MAX, PendingDeviceView, PostureView, QUERY_MAX, RoleMember, RuleFilter,
+    RuleSummary, RuleView, SEARCH_MAX, SearchHit, SearchScope, SelfTarget, ShareView, UserView,
+    VersionView,
 };
 use acequia_core::{
     DeviceId, DnsProfileId, GroupId, PostureSource, Protocol, RuleId, Transport, UserId,
@@ -507,7 +508,7 @@ impl<C: Clock> Coordinator<C> {
                             rank(name),
                             SearchHit {
                                 target: wire::Target::Internet { exit: device },
-                                name: format!("Internet through {name}"),
+                                name: format!("{INTERNET_HIT_PREFIX}{name}"),
                                 devices: 1,
                                 people: 0,
                                 partner_domain: None,

@@ -344,6 +344,20 @@ fn no_secret_comes_back() {
 }
 
 #[test]
+fn an_invitation_asks_for_approval_unless_told_otherwise() {
+    let app = App::new(Scenario::Admin);
+    for (given, needs) in [(json!({}), true), (json!({"needs_approval": false}), false)] {
+        let mut arguments = json!({"for": "guest"});
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(given.as_object().unwrap().clone());
+        let created = app.call("create-invitation", arguments).unwrap();
+        assert_eq!(created["needs_approval"], needs);
+    }
+}
+
+#[test]
 fn an_invitation_nobody_could_read_is_revoked() {
     let app = App::new(Scenario::Admin);
     app.desk.without_clipboard.set(true);

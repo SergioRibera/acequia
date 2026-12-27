@@ -89,6 +89,8 @@ pub const NOTE_MAX: usize = 280;
 pub const PAGE_MAX: usize = 50;
 /// Results of a directory search.
 pub const SEARCH_MAX: usize = 20;
+/// How a [`SearchHit`] of an exit node starts; the name of the node follows.
+pub const INTERNET_HIT_PREFIX: &str = "Internet through ";
 /// Most entries one [`AdminCall::Resolve`] names, of every kind together.
 pub const RESOLVE_MAX: usize = 200;
 /// Characters of a search query.

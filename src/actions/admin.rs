@@ -393,7 +393,7 @@ impl Runner {
                     Some(uses) => InviteUses::Many(uses),
                 },
                 expires_days: wanted.expires_days.unwrap_or(7),
-                needs_approval: wanted.needs_approval.unwrap_or(false),
+                needs_approval: wanted.needs_approval.unwrap_or(true),
             })
             .await?;
         let secret = created.link.clone().unwrap_or_else(|| created.code.clone());

@@ -504,7 +504,7 @@
           },
           "needs_approval": {
             "type": "boolean",
-            "description": "Whether an administrator has to approve each device."
+            "description": "Whether an administrator has to approve each device; they do when left out. With false, whoever has the link gets in."
           }
         },
         "required": ["for"],
