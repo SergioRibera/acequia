@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "acequia"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-coordinator"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-coordinator",
  "acequia-core",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-core",
  "blake3",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-dns"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-core",
  "blake3",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-i18n"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-ios-tunnel"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-tunnel",
  "istmo",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-ipc"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-core",
  "istmo-plugins",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-policy"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-core",
  "cedar-policy",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-service"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia",
  "acequia-coordinator",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-session"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-core",
  "bytes",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "acequia-tunnel"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "acequia-coordinator",
  "acequia-core",
