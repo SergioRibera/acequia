@@ -98,6 +98,10 @@ in
       trustedInterfaces = lib.mkIf cfg.trustInterface [ cfg.settings.tunnel.name ];
     };
 
+    # It would take the tunnel for a network card, and its resolvconf hook
+    # clears the DNS settings the service gave the link.
+    networking.dhcpcd.denyInterfaces = [ cfg.settings.tunnel.name ];
+
     systemd.services.acequia-service = {
       description = "acequia client service: tunnel, routes, packet filter and DNS";
       wantedBy = [ "multi-user.target" ];
