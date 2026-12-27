@@ -47,7 +47,8 @@ can read status, peers and logs.
 - `acequia status` shows the connection, the device's addresses (an IPv6
   address in the organization's range and an IPv4 alias in
   `100.64.0.0/10`) and whether the coordinator is reachable.
-- Peers are reachable as `<device>.<domain>`; `acequia ping <peer>` sends
+- Peers are reachable as `<device>.<domain>`, and on Linux as `<device>`
+  alone; `acequia ping <peer>` sends
   one echo through the tunnel and prints the round trip and whether it went
   direct or through the relay.
 - Which peers you can reach is decided by the organization's access rules.

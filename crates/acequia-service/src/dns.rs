@@ -4,7 +4,9 @@
 //! alias table ([`STUB_ADDR`]). The system resolver must send it every name
 //! under a mesh domain and every reverse name of the mesh
 //! ([`MeshDomains::zones`]); with `default_route` it also gets every other
-//! name, so blocklists apply to all lookups.
+//! name, so blocklists apply to all lookups. The organization's domain is
+//! also a search domain, so a device answers to its name alone (`laptop`
+//! for `laptop.corp.example`); only Linux has them.
 //!
 //! istmo's [`SystemDns`](istmo_vpn::desktop::SystemDns) applies the routing
 //! through whatever manages the host's resolver: systemd-resolved,
@@ -35,7 +37,11 @@ pub trait MeshRouting: Sized {
 
 impl MeshRouting for DnsRouting {
     fn mesh(stub: SocketAddr, domains: &MeshDomains, default_route: bool) -> Self {
-        Self::new(stub)
+        domains
+            .names()
+            .fold(Self::new(stub), |routing, name| {
+                routing.search_domain(name.as_str())
+            })
             .domains_from(domains.zones())
             .default_route(default_route)
             .split_fallback(SplitFallback::DefaultRoute)
@@ -101,6 +107,7 @@ mod tests {
         assert_eq!(routing.domains().len(), domains.zones().len());
         assert!(routing.domains().iter().any(|d| d == "acme.example"));
         assert!(routing.domains().iter().any(|d| d == "64.100.in-addr.arpa"));
+        assert_eq!(routing.search_domains(), ["acme.example"]);
         assert!(DnsRouting::mesh(stub_socket(), &domains, true).is_default_route());
     }
 }

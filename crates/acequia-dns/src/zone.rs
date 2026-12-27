@@ -82,6 +82,12 @@ impl MeshDomains {
         self.domains.get(&org)
     }
 
+    /// The organizations' domains: a device's short name is completed with
+    /// them.
+    pub fn names(&self) -> impl Iterator<Item = &OrgDomain> {
+        self.domains.values()
+    }
+
     /// Every zone the stub answers authoritatively, without trailing dot:
     /// each organization's domain, its `/48` under `ip6.arpa`, and the 64
     /// reverse zones of the alias range (`64.100.in-addr.arpa` to
