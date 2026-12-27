@@ -1,6 +1,9 @@
 //! Desktop shell: the istmo runtime with its Rust hosts, the tray icon
 //! (istmo-tray) and the 360 by 600 popover window it opens.
 
+#[cfg(target_os = "linux")]
+mod service;
+
 use acequia_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,7 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use acequia_ipc::{Client, Event, LoginState, Reply, Request, SessionState, Topics, TunnelState};
+use acequia_ipc::{
+    Client, ClientError, Event, IpcError, LoginState, Reply, Request, SessionState, Topics,
+    TunnelState,
+};
 use freya::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_channel::oneshot;
@@ -20,11 +26,12 @@ use istmo_tray::{Icon, Menu, PrimaryAction, Tray};
 
 use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
-use crate::ui::shell::Feed;
+use crate::ui::shell::{Feed, PlatformHandle, Unattended};
 use crate::ui::theme::{FONTS, FormFactor, Insets, SystemTheme};
 
-/// Starts the app without opening its window: another program asked for an
-/// action (`linux/rs.sergioribera.acequia.service`).
+/// D-Bus starts the app for an action another program asked for
+/// (`linux/rs.sergioribera.acequia.service`), and not the person: a service
+/// they stopped by quitting stays stopped.
 pub const BACKGROUND: &str = "--background";
 
 /// Popover size: the tray boards are 360 by 600.
@@ -561,7 +568,7 @@ fn tray(
                 let command = if tray_state(&menu_client).locked {
                     PopoverCommand::Hide
                 } else {
-                    PopoverCommand::Quit
+                    quit(&menu_client)
                 };
                 let _ = popover.unbounded_send(command);
             }
@@ -571,6 +578,22 @@ fn tray(
         .ok()?;
     watch_service(tray.handle());
     Some(tray)
+}
+
+/// Quitting takes the service along, which refuses while the organization
+/// keeps the connection on. Without leave to stop it, or where the app could
+/// not start it again, only the app quits.
+fn quit(client: &Client) -> PopoverCommand {
+    // Sample data has nothing to do with this computer's service.
+    if cfg!(debug_assertions) && std::env::var("ACEQUIA_BACKEND").is_ok_and(|v| v == "mock") {
+        return PopoverCommand::Quit;
+    }
+    match client.request(&Request::StopService) {
+        Err(ClientError::Service(IpcError::Locked(_))) => return PopoverCommand::Hide,
+        Err(error) => log::warn!("the service keeps running: {error}"),
+        Ok(_) => {}
+    }
+    PopoverCommand::Quit
 }
 
 /// Builds the tray menu again, in the language the interface now shows.
@@ -746,6 +769,10 @@ fn with_popover(ctx: &mut RendererContext, f: impl FnOnce(&winit::window::Window
 pub fn run(app: &App) {
     let runtime = Arc::clone(app.runtime());
     let platform = Rc::new(IstmoPlatform::new(&runtime));
+    #[cfg(target_os = "linux")]
+    if !std::env::args_os().any(|argument| argument == BACKGROUND) {
+        service::start_if_stopped();
+    }
     let (popover_tx, mut popover_rx) = unbounded::<PopoverCommand>();
     let _ = POPOVER_COMMANDS.set(popover_tx.clone());
     let link_tx = LINKS.sender.clone();
@@ -834,6 +861,19 @@ pub fn run(app: &App) {
             });
     }
 
+    // Opened again while it runs, from the menu of applications.
+    if let Ok(documents) = istmo::plugins::Documents::from_runtime(&runtime) {
+        let stream = documents.activations();
+        let show = popover_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("acequia-activations".into())
+            .spawn(move || {
+                while stream.recv().is_ok() {
+                    let _ = show.unbounded_send(PopoverCommand::Show);
+                }
+            });
+    }
+
     let hide = popover_tx.clone();
     platform.on_dismiss(move || {
         let _ = hide.unbounded_send(PopoverCommand::Dismiss);
@@ -849,6 +889,7 @@ pub fn run(app: &App) {
         cfg!(debug_assertions) && std::env::var("ACEQUIA_POPOVER").is_ok_and(|v| v == "open");
     let start_visible = tray.is_none() || open || SHOW_AT_START.load(Ordering::SeqCst);
 
+    let mut unattended = Unattended::new(PlatformHandle(platform.clone()), App::settings());
     let config = app.config(
         platform,
         FormFactor::Tray,
@@ -888,16 +929,26 @@ pub fn run(app: &App) {
     if start_visible {
         POPOVER_ASKED.set(true);
     }
-    // Freya shows every window it creates, so in the background there is
-    // none until somebody asks for it.
-    if start_visible || !std::env::args_os().any(|argument| argument == BACKGROUND) {
-        launch_config = launch_config.with_window(make_window(start_visible));
+    // Otherwise there is none until somebody asks for it: Freya shows every
+    // window it creates.
+    if start_visible {
+        launch_config = launch_config.with_window(make_window(true));
     }
     for (name, bytes) in FONTS {
         launch_config = launch_config.with_font(name, bytes);
     }
     let launch_config = launch_config
         .with_default_font(crate::ui::theme::FONT_FAMILY)
+        .with_task(move |proxy| async move {
+            let mut events = App::backend().events();
+            while let Some(event) = events.next().await {
+                // An open interface follows the same events.
+                let open = proxy.post_callback(|ctx| popover_open(ctx)).await;
+                if open == Ok(false) {
+                    unattended.handle(event).await;
+                }
+            }
+        })
         .with_task(move |proxy| async move {
             while let Some(command) = popover_rx.next().await {
                 let make_window = Rc::clone(&make_window);
@@ -912,6 +963,8 @@ pub fn run(app: &App) {
                         PopoverCommand::Hide => hide_popover(ctx),
                         PopoverCommand::Dismiss => dismiss_popover(ctx),
                         PopoverCommand::Toggle(anchor) if !popover_open(ctx) => {
+                            #[cfg(target_os = "linux")]
+                            service::start_if_stopped();
                             POPOVER_ASKED.set(true);
                             ctx.launch_window(make_window(true));
                             with_popover(ctx, |w| {
@@ -921,6 +974,8 @@ pub fn run(app: &App) {
                             });
                         }
                         PopoverCommand::Show if !popover_open(ctx) => {
+                            #[cfg(target_os = "linux")]
+                            service::start_if_stopped();
                             POPOVER_ASKED.set(true);
                             ctx.launch_window(make_window(true));
                         }

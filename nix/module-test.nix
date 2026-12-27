@@ -50,6 +50,9 @@ pkgs.testers.runNixOSTest {
       };
       services.resolved.enable = true;
       users.users.ana.isNormalUser = true;
+      security.polkit.enable = true;
+      # Someone in front of the computer.
+      services.getty.autologinUser = "ana";
     };
   };
 
@@ -66,13 +69,23 @@ pkgs.testers.runNixOSTest {
 
     with subtest("both join"):
         link = server.succeed(f"{admin} setup-link | grep -o 'acequia://[^ ]*' | head -n 1").strip().strip("'")
-        desktop.succeed(f"acequia login '{link}' --name desktop")
+        # Not the host name, which systemd-resolved answers by itself.
+        desktop.succeed(f"acequia login '{link}' --name laptop")
         invite = server.succeed(
             f"{admin} invite create --user owner | grep -o 'acequia://[^ ]*' | head -n 1"
         ).strip().strip("'")
         server.succeed(f"acequia login '{invite}' --name server")
         for machine in (server, desktop):
             machine.wait_until_succeeds("ip addr show acequia0 | grep -q inet6", timeout=60)
+
+    with subtest("a device answers to its name alone, for every program"):
+        desktop.wait_until_succeeds("getent ahostsv6 laptop.acequia.internal", timeout=60)
+        whole = desktop.succeed("getent ahostsv6 laptop.acequia.internal | cut -d ' ' -f 1 | sort -u")
+        # Through systemd-resolved, and as a program that only knows DNS.
+        for query in ("getent ahostsv6 laptop", "getent -s dns ahostsv6 laptop"):
+            assert whole == desktop.succeed(f"{query} | cut -d ' ' -f 1 | sort -u"), query
+        desktop.succeed("ping -c 1 -W 10 laptop")
+        desktop.fail("getent ahostsv6 nobody")
 
     with subtest("a user of the machine reads the status"):
         print(desktop.succeed("su - ana -c 'acequia status'"))
@@ -98,6 +111,17 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the service comes back with its identity"):
         desktop.succeed("systemctl restart acequia-service")
+        desktop.wait_until_succeeds("ip addr show acequia0 | grep -q inet6", timeout=60)
+
+    with subtest("who sits at the computer starts the service, and only starts it"):
+        desktop.wait_until_succeeds("loginctl list-sessions | grep -q 'ana.*tty1'", timeout=60)
+        desktop.send_chars("systemctl --no-ask-password stop acequia-service; echo $? > /tmp/stopped\n")
+        desktop.wait_for_file("/tmp/stopped")
+        assert desktop.succeed("cat /tmp/stopped").strip() != "0"
+        desktop.succeed("systemctl is-active acequia-service", "systemctl stop acequia-service")
+        desktop.send_chars("systemctl --no-ask-password start acequia-service; echo $? > /tmp/started\n")
+        desktop.wait_for_file("/tmp/started")
+        assert desktop.succeed("cat /tmp/started").strip() == "0"
         desktop.wait_until_succeeds("ip addr show acequia0 | grep -q inet6", timeout=60)
 
     with subtest("the firewall trusts the tunnel only where asked"):

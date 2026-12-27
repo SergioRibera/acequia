@@ -552,7 +552,10 @@ impl Component for Root {
                         }
                         BackendEvent::Notice(notice) => deliver(&platform, store, notice),
                         BackendEvent::Updates(updates) => {
-                            if let Some(notice) = screens::updates::news(store, &updates) {
+                            let mut settings = store.settings;
+                            let mut told = settings.peek().clone();
+                            if let Some(notice) = screens::updates::news(&mut told, &updates) {
+                                settings.set(told);
                                 deliver(&platform, store, notice);
                             }
                             known_updates.set(Some(updates));
@@ -732,6 +735,70 @@ fn go_back(store: Store) {
         nav.write().back();
     } else {
         nav.write().back_onboarding();
+    }
+}
+
+/// What the interface does for the person while it has no window: a tray
+/// app starts without one, and Wayland closes it instead of hiding it.
+#[derive(Debug)]
+pub struct Unattended {
+    platform: PlatformHandle,
+    settings: SettingsFile,
+    /// The organization's lock as last applied.
+    locked: Option<bool>,
+}
+
+impl Unattended {
+    #[must_use]
+    pub const fn new(platform: PlatformHandle, settings: SettingsFile) -> Self {
+        Self {
+            platform,
+            settings,
+            locked: None,
+        }
+    }
+
+    /// Follows the organization's lock and tells the person what they have
+    /// to know.
+    #[expect(
+        clippy::future_not_send,
+        reason = "runs on the thread of the event loop, like the interface"
+    )]
+    pub async fn handle(&mut self, event: BackendEvent) {
+        match event {
+            BackendEvent::Status(status) if self.locked != Some(status.locked) => {
+                self.locked = Some(status.locked);
+                if !self.platform.autostart_available() {
+                    return;
+                }
+                let start_with_system = self.settings.load().local.autostart;
+                let kept = self.platform.keep_running(status.locked, start_with_system);
+                if let Err(error) = kept.await {
+                    log::warn!("cannot keep the app running ({}): {error}", status.locked);
+                }
+            }
+            BackendEvent::Notice(notice) => self.tell(&notice),
+            BackendEvent::Updates(updates) => {
+                let mut saved = self.settings.load();
+                if let Some(notice) = screens::updates::news(&mut saved.local, &updates) {
+                    self.settings.save(&saved);
+                    self.tell(&notice);
+                }
+            }
+            BackendEvent::Status(_)
+            | BackendEvent::Peers(_)
+            | BackendEvent::Approvals(_)
+            | BackendEvent::Networks(_)
+            | BackendEvent::Switch(_)
+            | BackendEvent::Switched { .. } => {}
+        }
+    }
+
+    fn tell(&self, notice: &Notice) {
+        let os = matches!(notice.channel, NoticeChannel::Os | NoticeChannel::Adaptive);
+        if os && self.settings.load().local.notifications {
+            self.platform.notify(notice);
+        }
     }
 }
 

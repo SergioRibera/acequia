@@ -48,6 +48,8 @@ mod scim;
 mod stable;
 #[path = "flows/states.rs"]
 mod states;
+#[path = "flows/unattended.rs"]
+mod unattended;
 #[path = "flows/updates.rs"]
 mod updates;
 use freya::prelude::{Key, NamedKey};

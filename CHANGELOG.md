@@ -19,6 +19,26 @@ Each GitHub release carries its own notes, generated from the `feat`,
   person allows it first and is asked again before anything that lowers
   their protection, reaches others or cannot be undone. No secret is handed
   over ([docs/user/actions.md](docs/user/actions.md)).
+- On Linux, a device answers to its name alone, without the domain:
+  `ssh laptop` as well as `ssh laptop.corp.example`.
+
+### Changed
+
+- The app starts silently, in the tray. A click on the icon, or opening the
+  app again, shows its window. Without a tray the window opens as before.
+- On Linux, "Quit acequia" also stops the client service, so the connection
+  and the DNS filter end with it. Opening the app or starting the computer
+  brings it back as it was. While the organization keeps the connection on,
+  the menu still offers only "Close window".
+
+### Fixed
+
+- Notices arrive while the app has no window; on Wayland, closing it silenced
+  them.
+- Opening the app from the menu of applications while it runs shows its
+  window.
+- On NixOS with dhcpcd and systemd-resolved, the devices' names resolve:
+  dhcpcd cleared the tunnel's DNS settings.
 
 ## [0.1.6] - 2026-12-26
 

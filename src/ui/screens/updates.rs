@@ -18,7 +18,7 @@ use crate::ui::kit::{
 };
 use crate::ui::nav::{Route, Tab};
 use crate::ui::shell::use_platform;
-use crate::ui::store::{Store, detach, use_backend, use_load, use_store};
+use crate::ui::store::{LocalSettings, Store, detach, use_backend, use_load, use_store};
 use crate::ui::theme::{Palette, use_look};
 
 /// Seconds before a version the organization requires is told again.
@@ -41,20 +41,15 @@ fn requirement_met_by_update(updates: &UpdateStatus) -> Option<ClientVersion> {
 /// told: a newer version once, one their organization requires every day
 /// until it is installed. Remembers having told it.
 #[must_use]
-pub fn news(store: Store, updates: &UpdateStatus) -> Option<Notice> {
+pub fn news(told: &mut LocalSettings, updates: &UpdateStatus) -> Option<Notice> {
     let available = updates.available.as_ref()?;
     let required = requirement_met_by_update(updates);
     let now = unix_now();
-    let mut settings = store.settings;
-    {
-        let told = settings.peek();
-        let again =
-            required.is_some() && now.saturating_sub(told.update_told_at) >= REQUIRED_AGAIN_SECS;
-        if told.update_told == available.version && !again {
-            return None;
-        }
+    let again =
+        required.is_some() && now.saturating_sub(told.update_told_at) >= REQUIRED_AGAIN_SECS;
+    if told.update_told == available.version && !again {
+        return None;
     }
-    let mut told = settings.write();
     told.update_told.clone_from(&available.version);
     told.update_told_at = now;
     let (title, body, channel) = match required {

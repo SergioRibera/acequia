@@ -1,0 +1,15 @@
+// Quitting the app stops the client service, and opening it starts it again:
+// whoever sits at the computer may start it without a password. Stopping it
+// stays with the service, which refuses when the organization keeps the
+// connection on.
+polkit.addRule(function (action, subject) {
+  if (
+    action.id == "org.freedesktop.systemd1.manage-units" &&
+    action.lookup("unit") == "acequia-service.service" &&
+    action.lookup("verb") == "start" &&
+    subject.local &&
+    subject.active
+  ) {
+    return polkit.Result.YES;
+  }
+});

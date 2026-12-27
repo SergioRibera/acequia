@@ -220,6 +220,8 @@
               extraFiles = {
                 "/usr/share/app-actions/${manifest.id}.json" = ./linux + "/${manifest.id}.json";
                 "/usr/share/dbus-1/services/${manifest.id}.service" = ./linux + "/${manifest.id}.service";
+                # Opening the app starts the service that quitting it stopped.
+                "/usr/share/polkit-1/rules.d/${manifest.id}.rules" = ./linux + "/${manifest.id}.rules";
               };
               pathBinaries = products.commands products.client.steps;
               conflicts = [ products.node.pname ];

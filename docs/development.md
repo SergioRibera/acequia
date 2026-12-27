@@ -43,8 +43,8 @@ just bundle-desktop # deb/rpm/arch/pkg installers of every product via nix-bundl
 - `src/actions` (Linux) serves the actions of
   `linux/rs.sergioribera.acequia.json` on the session bus, for the broker of
   [App Actions](https://github.com/app-actions/app-actions). D-Bus starts
-  `acequia --background` for them, which opens no window until it is asked
-  for one.
+  `acequia --background` for them: unlike a launch by the person, it does
+  not start a service that quitting stopped.
 - Features: `gui` (the app) and `cli` (`src/cli`, the command line of the
   client service, desktop only); both by default. `acequia` opens the app,
   `acequia <command>` (`acequia --help`) runs a command. A server or

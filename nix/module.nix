@@ -88,6 +88,10 @@ in
     ];
     environment.pathsToLink = lib.optional hasApp "/share/app-actions";
     services.dbus.packages = lib.optional hasApp actions;
+    # Opening the app starts the service that quitting it stopped.
+    security.polkit.extraConfig = lib.mkIf hasApp (
+      builtins.readFile (../linux + "/${manifest.id}.rules")
+    );
     environment.etc."acequia-service/config.toml".source =
       toml.generate "acequia-service.toml" cfg.settings;
 
