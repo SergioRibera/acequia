@@ -6,7 +6,7 @@
 //! ([`MeshDomains::zones`]); with `default_route` it also gets every other
 //! name, so blocklists apply to all lookups. The organization's domain is
 //! also a search domain, so a device answers to its name alone (`laptop`
-//! for `laptop.corp.example`); only Linux has them.
+//! for `laptop.corp.example`).
 //!
 //! istmo's [`SystemDns`](istmo_vpn::desktop::SystemDns) applies the routing
 //! through whatever manages the host's resolver: systemd-resolved,

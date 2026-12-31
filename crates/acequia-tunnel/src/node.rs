@@ -224,6 +224,9 @@ pub struct InterfacePlan {
     /// tunnel, which sends the stub every name. Android sends it every
     /// name either way and the stub forwards the others.
     pub dns_domains: Vec<String>,
+    /// The organizations' domains, which complete names without a dot
+    /// (`laptop` for `laptop.corp.example`).
+    pub dns_search: Vec<String>,
     /// Interface MTU.
     pub mtu: u16,
 }
@@ -282,6 +285,10 @@ impl InterfacePlan {
             } else {
                 domains.zones()
             },
+            dns_search: domains
+                .names()
+                .map(|name| name.as_str().to_owned())
+                .collect(),
             mtu,
         }
     }

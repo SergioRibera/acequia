@@ -717,8 +717,13 @@ fn tunnel_config(plan: &InterfacePlan) -> Result<TunnelConfig, String> {
     for route in &plan.routes {
         builder = builder.route(net(route)?);
     }
-    builder = builder
-        .dns(DnsConfig::new([plan.dns_server]).match_domains(plan.dns_domains.iter().cloned()));
+    builder = builder.dns(
+        DnsConfig::new([plan.dns_server])
+            .match_domains(plan.dns_domains.iter().cloned())
+            .search_domains(plan.dns_search.iter().cloned())
+            // Reverse zones complete no name.
+            .match_domains_no_search(true),
+    );
     if cfg!(target_os = "android") {
         // The tunnel is as metered as the network under it.
         builder = builder.metered(false);

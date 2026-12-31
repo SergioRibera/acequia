@@ -19,7 +19,7 @@ topic you are about to change.
 | [enrollment.md](enrollment.md) | Invite codes and links, device approval, open enrollment, identity providers and re-authentication. | 12 |
 | [data-plane.md](data-plane.md) | zudp, tunnel devices, packet engine, inbound filter, connection tracking, relay and dialing. | 30 |
 | [exit-nodes.md](exit-nodes.md) | Forwarding, routing, the kill switch and socket bypass. | 8 |
-| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 17 |
+| [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 18 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 17 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
 | [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 31 |
@@ -240,6 +240,7 @@ In each table, oldest first.
 | 2026-12-24 | [The organization's totals are always shown, and `k` goes down to 1](analytics.md#12-24-totals-are-always-shown) |
 | 2026-12-25 | [Owners may keep the DNS filter on](dns.md#12-25-owners-may-keep-the-filter-on) |
 | 2026-12-26 | [On Linux, a device answers to its name alone](dns.md#12-26-short-names) |
+| 2026-12-31 | [A device answers to its name alone on every system](dns.md#12-31-short-names-everywhere) |
 
 ### Client service and command line
 

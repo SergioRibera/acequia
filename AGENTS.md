@@ -40,8 +40,8 @@ istmo's.
 
 | Repo | Use here | State |
 |---|---|---|
-| [istmo](https://github.com/SergioRibera/istmo) | App template and platform layer: tunnel device, link setup, system DNS, forwarding, network watching, IPC, services, plugins | Every crate from git `main` until its next release; the Android Kotlin runtime is Maven `0.1.1-alpha.14`. Gaps: docs/design.md, "Gaps in the platform layer" |
-| [zudp](https://github.com/OxidShell/zudp) | Control transport, data plane and relay; `bench/tunnel` is the WireGuard comparison | `0.5` (wire version 6) from git `main` until its next release |
+| [istmo](https://github.com/SergioRibera/istmo) | App template and platform layer: tunnel device, link setup, system DNS, forwarding, network watching, IPC, services, plugins | Every crate from git (branch `acequia-0.1.8`, whose changes are in `main`) until its next release; the Android Kotlin runtime is Maven `0.1.1-alpha.14`. Gaps: docs/design.md, "Gaps in the platform layer" |
+| [zudp](https://github.com/OxidShell/zudp) | Control transport, data plane and relay; `bench/tunnel` is the WireGuard comparison | `0.6` (wire version 6) from crates.io |
 | [sismo](https://github.com/OxidShell/sismo) | Performance and logs | Not wired: gaps in docs/observability.md; the coordinator carries its own small metrics registry meanwhile |
 | [confex](https://github.com/OxidShell/confex) | Configuration of the coordinator and the client service | `0.2` from crates.io |
 | [nix-bundle-app](https://github.com/SergioRibera/nix-bundle-app) | Installers and install scripts (`flake.nix` input) | From git |
@@ -71,8 +71,8 @@ what is missing for 1.0, with the state of each item;
   `src/actions` offers what the screens do to other programs, over App
   Actions (`linux/*.json` lists the actions): a new one needs its entry
   there, an effect and an example in `tests/actions.rs`.
-- **Platforms:** Linux and Android supported; macOS and Windows build but
-  never ran (preview); the iOS app does not compile until Freya drops rfd
+- **Platforms:** Linux and Android supported; macOS builds but
+  never ran and Windows was tried by hand once (both preview); the iOS app does not compile until Freya drops rfd
   there ([docs/upstream.md](docs/upstream.md)).
 - **People and directories:** suspending people; SCIM 2.0 server, off by
   default, administered by owners in the app or on the coordinator's command

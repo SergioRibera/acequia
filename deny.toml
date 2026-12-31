@@ -73,6 +73,4 @@ allow-git = [
     "https://github.com/SergioRibera/istmo",
     # The App Actions draft, which has no release.
     "https://github.com/app-actions/app-actions",
-    # zudp until its next release ([patch.crates-io]).
-    "https://github.com/OxidShell/zudp",
 ]

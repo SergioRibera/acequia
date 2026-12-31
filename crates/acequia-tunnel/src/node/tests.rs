@@ -35,6 +35,7 @@ fn the_plan_carries_the_node_its_organizations_and_the_stub() {
     assert_eq!(plan.routes.len(), 2, "one organization and the alias range");
     assert_eq!(plan.dns_server, IpAddr::V4(STUB_ADDR));
     assert!(plan.dns_domains.iter().any(|zone| zone == "acme.example"));
+    assert_eq!(plan.dns_search, ["acme.example"]);
     assert_eq!(plan.mtu, DEFAULT_MTU);
 }
 
@@ -66,6 +67,7 @@ fn a_full_tunnel_takes_the_default_routes_and_every_name() {
     assert_eq!(full.routes.len(), split.routes.len() + 2);
     assert_eq!(full.addresses, split.addresses);
     assert!(full.dns_domains.is_empty(), "every name goes to the stub");
+    assert_eq!(full.dns_search, split.dns_search);
     assert_eq!(full.dns_server, IpAddr::V4(STUB_ADDR));
 
     // Where the stub cannot reach the exit node's resolver (iOS), the OS
@@ -74,6 +76,7 @@ fn a_full_tunnel_takes_the_default_routes_and_every_name() {
     let direct = full.clone().resolving_through(exit);
     assert_eq!(direct.dns_server, exit);
     assert_eq!(direct.dns_domains, Vec::<String>::new());
+    assert_eq!(direct.dns_search, full.dns_search);
     assert_eq!(direct.routes, full.routes);
 }
 
