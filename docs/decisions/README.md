@@ -22,7 +22,7 @@ topic you are about to change.
 | [dns.md](dns.md) | Stub resolver, system DNS, blocklists and the local history of blocked names. | 17 |
 | [client-service.md](client-service.md) | Service IPC, state, lifecycle, saved networks, the connection lock and diagnostics. | 17 |
 | [mobile.md](mobile.md) | The shared tunnel core on phones, its memory budget, processes and builds. | 12 |
-| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 30 |
+| [app.md](app.md) | Freya interface, screens, languages, accessibility and live data. | 31 |
 | [analytics.md](analytics.md) | What organizations may collect, and how it is reported, stored and read. | 9 |
 | [releases.md](releases.md) | Bundles, installers, the glibc floor, CI, SBOMs and operator documentation. | 12 |
 | [rejected.md](rejected.md) | Approaches that were tried or considered and must not be proposed again. | 10 |
@@ -314,6 +314,7 @@ In each table, oldest first.
 | 2026-12-26 | [On Linux, other programs can ask the app for what its screens do, over App Actions](app.md#12-26-actions-for-other-programs) |
 | 2026-12-26 | [The desktop app starts without a window, and what the interface did for the person goes on without one](app.md#12-26-silent-start) |
 | 2026-12-27 | [The window opens when nothing shows the tray icon, and an invitation asked for by another program needs approval unless it says otherwise](app.md#12-27-window-without-a-tray-host) |
+| 2026-12-31 | [One click on the tray icon shows the popover, whatever the focus does](app.md#12-31-tray-click-once) |
 
 ### Organization analytics
 

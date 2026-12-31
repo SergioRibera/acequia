@@ -1,6 +1,7 @@
 //! Desktop shell: the istmo runtime with its Rust hosts, the tray icon
 //! (istmo-tray) and the 360 by 600 popover window it opens.
 
+mod click;
 #[cfg(target_os = "linux")]
 mod service;
 
@@ -9,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acequia_ipc::{
     Client, ClientError, Event, IpcError, LoginState, Reply, Request, SessionState, Topics,
@@ -24,6 +25,7 @@ use istmo::{Envelope, Frame, IstmoError, Runtime, RuntimeConfig, RuntimeInit};
 use istmo_opener::{ActivationSource, ActivationToken, DesktopOpener, OpenerHost};
 use istmo_tray::{HostState, Icon, Menu, PrimaryAction, Tray};
 
+use self::click::Clicks;
 use crate::app::{App, root};
 use crate::platform::IstmoPlatform;
 use crate::ui::shell::{Feed, PlatformHandle, Unattended};
@@ -333,8 +335,8 @@ enum PopoverCommand {
     Toggle(Option<istmo_tray::Anchor>),
     Show,
     Hide,
-    /// Escape at a root screen, or the focus went elsewhere.
-    Dismiss,
+    /// The focus went elsewhere.
+    Unfocused,
     Quit,
     /// Ask the compositor, for the popover, for the permission that lets
     /// the browser come to the front.
@@ -724,9 +726,7 @@ fn popover_position(
 
 thread_local! {
     static POPOVER_ID: Cell<Option<winit::window::WindowId>> = const { Cell::new(None) };
-    /// The window was asked for and had no focus yet, which it reports as
-    /// if the focus had gone elsewhere.
-    static POPOVER_ASKED: Cell<bool> = const { Cell::new(false) };
+    static CLICKS: Cell<Clicks> = Cell::new(Clicks::default());
 }
 
 /// Whether the popover window exists (closing it destroys it).
@@ -761,19 +761,40 @@ fn hide_popover(ctx: &RendererContext) {
     }
 }
 
-/// Hides the popover as asked from inside it. Where hiding closes it, only
-/// Escape does: losing the focus would throw away what was being typed.
-fn dismiss_popover(ctx: &RendererContext) {
-    let asked = POPOVER_ASKED.replace(false);
-    let keeps = POPOVER_ID
+/// Hides the popover when the focus went elsewhere. Where hiding closes it,
+/// it stays: closing would throw away what was being typed.
+fn popover_unfocused(ctx: &RendererContext) {
+    let hides = POPOVER_ID
         .with(Cell::get)
         .and_then(|id| ctx.windows().get(&id))
-        .is_some_and(|app| {
-            (asked || app.window().is_visible().is_none()) && !app.window().has_focus()
-        });
-    if !keeps {
+        .is_some_and(|app| app.window().is_visible() == Some(true) && !app.window().has_focus());
+    if hides {
         hide_popover(ctx);
+        CLICKS.set(CLICKS.get().unfocused(Instant::now()));
     }
+}
+
+/// Puts the popover in front of the person, next to the tray icon when it
+/// was clicked. `make_window` builds it when there is none.
+fn show_popover(
+    ctx: &mut RendererContext,
+    anchor: Option<istmo_tray::Anchor>,
+    make_window: impl FnOnce() -> WindowConfig,
+) {
+    if !popover_open(ctx) {
+        #[cfg(target_os = "linux")]
+        service::start_if_stopped();
+        ctx.launch_window(make_window());
+    }
+    with_popover(ctx, |w| {
+        if let Some(position) = popover_position(anchor, w) {
+            w.set_outer_position(position);
+        }
+        w.set_visible(true);
+        w.focus_window();
+    });
+    // Building the window takes a while: counted from its end.
+    CLICKS.set(Clicks::shown(Instant::now()));
 }
 
 /// Runs a callback on the popover window, on the renderer thread.
@@ -898,7 +919,11 @@ pub fn run(app: &App) {
 
     let hide = popover_tx.clone();
     platform.on_dismiss(move || {
-        let _ = hide.unbounded_send(PopoverCommand::Dismiss);
+        let _ = hide.unbounded_send(PopoverCommand::Hide);
+    });
+    let unfocused = popover_tx.clone();
+    platform.on_focus_lost(move || {
+        let _ = unfocused.unbounded_send(PopoverCommand::Unfocused);
     });
     let without_host = popover_tx.clone();
     let tray = tray(popover_tx, link_tx);
@@ -953,9 +978,6 @@ pub fn run(app: &App) {
         window
     });
     let mut launch_config = LaunchConfig::new().with_exit_on_close(false);
-    if start_visible {
-        POPOVER_ASKED.set(true);
-    }
     // Otherwise there is none until somebody asks for it: Freya shows every
     // window it creates.
     if start_visible {
@@ -990,40 +1012,15 @@ pub fn run(app: &App) {
                             let _ = answer.send(token);
                         }
                         PopoverCommand::Hide => hide_popover(ctx),
-                        PopoverCommand::Dismiss => dismiss_popover(ctx),
-                        PopoverCommand::Toggle(anchor) if !popover_open(ctx) => {
-                            #[cfg(target_os = "linux")]
-                            service::start_if_stopped();
-                            POPOVER_ASKED.set(true);
-                            ctx.launch_window(make_window());
-                            with_popover(ctx, |w| {
-                                if let Some(position) = popover_position(anchor, w) {
-                                    w.set_outer_position(position);
-                                }
-                            });
-                        }
-                        PopoverCommand::Show if !popover_open(ctx) => {
-                            #[cfg(target_os = "linux")]
-                            service::start_if_stopped();
-                            POPOVER_ASKED.set(true);
-                            ctx.launch_window(make_window());
-                        }
-                        PopoverCommand::Toggle(_) if popover_shown(ctx) => hide_popover(ctx),
+                        PopoverCommand::Unfocused => popover_unfocused(ctx),
                         PopoverCommand::Toggle(anchor) => {
-                            with_popover(ctx, |w| {
-                                if let Some(position) = popover_position(anchor, w) {
-                                    w.set_outer_position(position);
-                                }
-                                w.set_visible(true);
-                                w.focus_window();
-                            });
+                            if CLICKS.get().shows(Instant::now(), popover_shown(ctx)) {
+                                show_popover(ctx, anchor, || make_window());
+                            } else {
+                                hide_popover(ctx);
+                            }
                         }
-                        PopoverCommand::Show => {
-                            with_popover(ctx, |w| {
-                                w.set_visible(true);
-                                w.focus_window();
-                            });
-                        }
+                        PopoverCommand::Show => show_popover(ctx, None, || make_window()),
                     })
                     .await;
             }

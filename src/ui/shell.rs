@@ -96,8 +96,10 @@ pub trait Platform {
     }
     /// Whether the app is in front, which decides snackbar or OS notification.
     fn foreground(&self) -> bool;
-    /// Hides the tray popover (Escape at a root screen, focus lost).
+    /// Hides the tray popover (Escape at a root screen).
     fn dismiss(&self);
+    /// The tray popover had the focus and lost it.
+    fn focus_lost(&self) {}
     /// Whether the OS may stop the app in the background and offers the
     /// settings against it (Android): the first-connection permission
     /// flow, the "Segundo plano" section of Ajustes and the home banner.
@@ -440,7 +442,8 @@ impl Component for Root {
                 });
             }
         });
-        let dismiss_platform = config.platform.clone();
+        let focus_platform = config.platform.clone();
+        let was_in_front = use_hook(|| Rc::new(std::cell::Cell::new(false)));
         let tray = config.form == FormFactor::Tray;
         let focused = freya::prelude::Platform::get()
             .current_window()
@@ -448,8 +451,9 @@ impl Component for Root {
         let focus_backend = config.backend.clone();
         use_side_effect(move || {
             let in_front = *focused.read();
-            if tray && !in_front {
-                dismiss_platform.dismiss();
+            // A new window has no focus yet, which is not losing it.
+            if was_in_front.replace(in_front) && tray && !in_front {
+                focus_platform.focus_lost();
             }
             // Back in front: show what changed meanwhile at once.
             if in_front {

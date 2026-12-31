@@ -57,6 +57,7 @@ pub struct IstmoPlatform {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     autostart: Option<Arc<istmo_autostart::AutostartClient>>,
     dismiss: RefCell<Option<Rc<dyn Fn()>>>,
+    focus_lost: RefCell<Option<Rc<dyn Fn()>>>,
     language: RefCell<Option<LanguageHook>>,
 }
 
@@ -125,6 +126,7 @@ impl IstmoPlatform {
                 .ok()
                 .map(Arc::new),
             dismiss: RefCell::new(None),
+            focus_lost: RefCell::new(None),
             language: RefCell::new(None),
         }
     }
@@ -132,6 +134,11 @@ impl IstmoPlatform {
     /// What hides the tray popover (desktop only).
     pub fn on_dismiss(&self, dismiss: impl Fn() + 'static) {
         self.dismiss.replace(Some(Rc::new(dismiss)));
+    }
+
+    /// What follows the tray popover losing the focus (desktop only).
+    pub fn on_focus_lost(&self, lost: impl Fn() + 'static) {
+        self.focus_lost.replace(Some(Rc::new(lost)));
     }
 
     /// What follows the interface's language outside the window (the
@@ -487,6 +494,13 @@ impl Platform for IstmoPlatform {
         let dismiss = self.dismiss.borrow().clone();
         if let Some(dismiss) = dismiss {
             dismiss();
+        }
+    }
+
+    fn focus_lost(&self) {
+        let lost = self.focus_lost.borrow().clone();
+        if let Some(lost) = lost {
+            lost();
         }
     }
 
