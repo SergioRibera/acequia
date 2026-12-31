@@ -929,7 +929,7 @@ pub fn run(app: &App) {
     );
     // The popover window, built again when the tray reopens it after it was
     // closed: Wayland cannot hide a window, so closing destroys it.
-    let make_window = Rc::new(move |visible: bool| {
+    let make_window = Rc::new(move || {
         let mut config = config.clone();
         if let Ok(latest) = latest.lock() {
             config.system = *latest;
@@ -940,10 +940,11 @@ pub fn run(app: &App) {
             .with_decorations(false)
             .with_resizable(false)
             .with_app_id(env!("ISTMO_APP_BUNDLE_ID"))
-            .with_window_attributes(move |attributes, _| {
-                attributes
-                    .with_visible(visible)
-                    .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+            // Visibility stays Freya's: it creates the window hidden and shows
+            // it once the accessibility adapter exists, which panics on
+            // Windows if the window is already visible.
+            .with_window_attributes(|attributes, _| {
+                attributes.with_window_level(winit::window::WindowLevel::AlwaysOnTop)
             })
             .with_window_handle(|window| POPOVER_ID.with(|id| id.set(Some(window.id()))));
         if let Some(icon) = istmo::app_icon!() {
@@ -958,7 +959,7 @@ pub fn run(app: &App) {
     // Otherwise there is none until somebody asks for it: Freya shows every
     // window it creates.
     if start_visible {
-        launch_config = launch_config.with_window(make_window(true));
+        launch_config = launch_config.with_window(make_window());
     }
     for (name, bytes) in FONTS {
         launch_config = launch_config.with_font(name, bytes);
@@ -994,7 +995,7 @@ pub fn run(app: &App) {
                             #[cfg(target_os = "linux")]
                             service::start_if_stopped();
                             POPOVER_ASKED.set(true);
-                            ctx.launch_window(make_window(true));
+                            ctx.launch_window(make_window());
                             with_popover(ctx, |w| {
                                 if let Some(position) = popover_position(anchor, w) {
                                     w.set_outer_position(position);
@@ -1005,7 +1006,7 @@ pub fn run(app: &App) {
                             #[cfg(target_os = "linux")]
                             service::start_if_stopped();
                             POPOVER_ASKED.set(true);
-                            ctx.launch_window(make_window(true));
+                            ctx.launch_window(make_window());
                         }
                         PopoverCommand::Toggle(_) if popover_shown(ctx) => hide_popover(ctx),
                         PopoverCommand::Toggle(anchor) => {
