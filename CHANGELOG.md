@@ -10,6 +10,25 @@ Each GitHub release carries its own notes, generated from the `feat`,
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-31
+
+### Added
+
+- On Windows, macOS and phones too, a device answers to its name alone,
+  without the domain: `ssh laptop` as well as `ssh laptop.corp.example`.
+
+### Fixed
+
+- On Windows, the app no longer closes with an error when its window opens.
+- One click on the tray icon shows the window. It could hide right after
+  opening and take several clicks.
+
+### Security
+
+- On Linux, another program on the same D-Bus could cut acequia off from it
+  or make it use a lot of memory with a single message (RUSTSEC-2026-0724,
+  RUSTSEC-2026-0740, RUSTSEC-2026-0741).
+
 ## [0.1.7] - 2026-12-27
 
 ### Added
